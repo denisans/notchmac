@@ -7,6 +7,10 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSLocationUsageDescription</key>
+	<string>notchmac shows the local weather in the notch. Your approximate location (about 1 km) is only used to look up the forecast.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>notchmac shows the local weather in the notch. Your approximate location (about 1 km) is only used to look up the forecast.</string>
 	<key>SUEnableDownloaderService</key>
 	<true/>
 	<key>SUEnableInstallerLauncherService</key>

@@ -162,6 +162,29 @@ extension Defaults.Keys {
     // Option key modifier behaviour for media keys
     static let optionKeyAction = Key<OptionKeyAction>("optionKeyAction", default: OptionKeyAction.openSettings)
     
+    // MARK: System stats
+    static let showSystemStats = Key<Bool>("showSystemStats", default: true)
+    static let showClaudeTab = Key<Bool>("showClaudeTab", default: true)
+
+    // MARK: Weather
+    static let showWeather = Key<Bool>("showWeather", default: true)
+
+    // MARK: Clipboard & to-do
+    static let showClipboardTab = Key<Bool>("showClipboardTab", default: true)
+
+    // MARK: Mini game
+    static let showGameTab = Key<Bool>("showGameTab", default: true)
+
+    // MARK: Pomodoro
+    static let showPomodoroTab = Key<Bool>("showPomodoroTab", default: true)
+    static let pomodoroFocusMinutes = Key<Int>("pomodoroFocusMinutes", default: 25)
+    static let pomodoroBreakMinutes = Key<Int>("pomodoroBreakMinutes", default: 5)
+    static let pomodoroLongBreakMinutes = Key<Int>("pomodoroLongBreakMinutes", default: 15)
+
+    // MARK: Mascot
+    static let showMascot = Key<Bool>("showMascot", default: true)
+    static let mascotSound = Key<Bool>("mascotSound", default: false)
+
     // MARK: Shelf
     static let boringShelf = Key<Bool>("boringShelf", default: true)
     static let openShelfByDefault = Key<Bool>("openShelfByDefault", default: true)

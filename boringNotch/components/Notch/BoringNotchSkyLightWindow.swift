@@ -109,6 +109,7 @@ class BoringNotchSkyLightWindow: NSPanel {
     
     private var observers: Set<AnyCancellable> = []
     
-    override var canBecomeKey: Bool { false }
+    /// Only while a view that needs typing is on screen (see `NotchKeyboard`).
+    override var canBecomeKey: Bool { MainActor.assumeIsolated { NotchKeyboard.enabled } }
     override var canBecomeMain: Bool { false }
 }

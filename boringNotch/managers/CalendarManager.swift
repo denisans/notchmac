@@ -193,6 +193,16 @@ class CalendarManager: ObservableObject {
         self.events = eventsResult
     }
     
+    /// Timed events (not all-day, not reminders) starting between now and `seconds` from now,
+    /// from the calendars selected in settings. Independent of the day shown in the notch.
+    func eventsStarting(within seconds: TimeInterval) async -> [EventModel] {
+        let now = Date()
+        let found = await calendarService.events(
+            from: now.addingTimeInterval(-60), to: now.addingTimeInterval(seconds),
+            calendars: selectedCalendars.map { $0.id })
+        return found.filter { !$0.isAllDay && $0.type.isEvent && $0.start > now && $0.start <= now.addingTimeInterval(seconds) }
+    }
+
     func setReminderCompleted(reminderID: String, completed: Bool) async {
         await calendarService.setReminderCompleted(reminderID: reminderID, completed: completed)
         // Refresh events after updating

@@ -65,7 +65,7 @@ class BoringViewCoordinator: ObservableObject {
         didSet {
             if !alwaysShowTabs {
                 openLastTabByDefault = false
-                if ShelfStateViewModel.shared.isEmpty || !Defaults[.openShelfByDefault] {
+                if ShelfStateViewModel.shared.isEmpty || !Defaults[.openShelfByDefault] || currentView == .stats || currentView == .claude || currentView == .focus || currentView == .game || currentView == .clipboard {
                     currentView = .home
                 }
             }

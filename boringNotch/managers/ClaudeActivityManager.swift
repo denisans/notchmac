@@ -1,0 +1,520 @@
+//
+//  ClaudeActivityManager.swift
+//  boringNotch
+//
+//  Shows which Claude sessions (Claude Code CLI and the Claude desktop app's Code tab)
+//  are running right now and how much of each session's context window is left.
+//
+//  Everything is derived from the transcripts Claude Code keeps in ~/.claude/projects.
+//  Nothing is sent over the network and no credentials are read.
+//
+//  Sampling only runs while the Claude tab is visible (see `start()` / `stop()`).
+//
+
+import AppKit
+import Combine
+import Foundation
+
+// MARK: - Model
+
+struct ClaudeSession: Identifiable, Equatable {
+    let id: String
+    var title: String
+    var project: String
+    var model: String
+    var isRunning: Bool
+    var lastActivity: Date
+    /// Tokens currently held in the context window (input + cache read + cache creation).
+    var contextTokens: Int
+    var contextLimit: Int
+    /// Claude is stopped, waiting on the user (permission prompt, question, dialog).
+    var needsYou: Bool = false
+    /// Claude Code's own reason, e.g. "input needed" (may be nil).
+    var waitingFor: String?
+    /// Claude desktop app session ("local_…"), when this transcript belongs to one.
+    var desktopSessionID: String?
+    /// Process of a Claude Code CLI that is still running (terminal / IDE).
+    var pid: Int32?
+
+    /// Whether clicking the card can take the user somewhere.
+    var canOpen: Bool { desktopSessionID != nil || pid != nil }
+
+    var usedFraction: Double {
+        guard contextLimit > 0 else { return 0 }
+        return min(1, Double(contextTokens) / Double(contextLimit))
+    }
+
+    var remainingFraction: Double { 1 - usedFraction }
+}
+
+/// The Claude desktop app (chat + Code tab). Chats live on Anthropic's servers, so only
+/// whether the app is open / in front is known locally, not token usage.
+enum ClaudeAppState: Equatable {
+    case notRunning
+    case open
+    case inUse(since: Date)
+
+    var isRunning: Bool { self != .notRunning }
+}
+
+// MARK: - Manager
+
+@MainActor
+final class ClaudeActivityManager: ObservableObject {
+    static let shared = ClaudeActivityManager()
+
+    /// A turn that has not finished is only "running" if the transcript moved within this window.
+    private nonisolated static let staleAfter: TimeInterval = 300
+    private nonisolated static let maxSessions = 3
+
+    @Published private(set) var sessions: [ClaudeSession] = []
+    @Published private(set) var hasLoaded = false
+    @Published private(set) var appState: ClaudeAppState = .notRunning
+
+    nonisolated static let claudeAppBundleID = "com.anthropic.claudefordesktop"
+    private var workspaceObservers: [NSObjectProtocol] = []
+
+    var runningCount: Int { sessions.filter(\.isRunning).count }
+    var needsYouCount: Int { sessions.filter(\.needsYou).count }
+
+    private var timer: Timer?
+    private var consumers = 0
+    private var scanInFlight = false
+
+    private init() {}
+
+    // MARK: Lifecycle
+
+    func start() {
+        consumers += 1
+        guard timer == nil else { return }
+        observeClaudeApp()
+        refresh()
+        let t = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        t.tolerance = 0.5
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        consumers = max(0, consumers - 1)
+        guard consumers == 0 else { return }
+        timer?.invalidate()
+        timer = nil
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach(center.removeObserver)
+        workspaceObservers.removeAll()
+    }
+
+    // MARK: Opening a session
+
+    /// Takes the user to the session: the Claude app's Code tab for desktop sessions,
+    /// otherwise the app (Terminal, VS Code, …) that runs the Claude Code process.
+    func open(_ session: ClaudeSession) {
+        if let local = session.desktopSessionID,
+            let url = URL(string: "claude://code/continue?session=\(local)")
+        {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if let pid = session.pid, let app = Self.hostingApp(of: pid) {
+            app.activate()
+        }
+    }
+
+    func openClaudeApp() {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.claudeAppBundleID) {
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+
+    /// Walks up the parent processes until one is a regular app (Terminal, iTerm, VS Code, …).
+    private static func hostingApp(of pid: Int32) -> NSRunningApplication? {
+        var current = pid
+        for _ in 0..<12 {
+            if let app = NSRunningApplication(processIdentifier: current), app.activationPolicy == .regular {
+                return app
+            }
+            guard let parent = parentPID(of: current), parent > 1, parent != current else { return nil }
+            current = parent
+        }
+        return nil
+    }
+
+    private static func parentPID(of pid: Int32) -> Int32? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return info.kp_eproc.e_ppid
+    }
+
+    // MARK: Claude desktop app
+
+    /// Event driven: launch / quit / activation notifications, no polling.
+    private func observeClaudeApp() {
+        let center = NSWorkspace.shared.notificationCenter
+        let names: [Notification.Name] = [
+            NSWorkspace.didLaunchApplicationNotification,
+            NSWorkspace.didTerminateApplicationNotification,
+            NSWorkspace.didActivateApplicationNotification,
+        ]
+        workspaceObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.updateAppState() }
+            }
+        }
+        updateAppState()
+    }
+
+    private func updateAppState() {
+        let workspace = NSWorkspace.shared
+        let running = workspace.runningApplications.contains {
+            $0.bundleIdentifier == Self.claudeAppBundleID
+        }
+        let next: ClaudeAppState
+        if !running {
+            next = .notRunning
+        } else if workspace.frontmostApplication?.bundleIdentifier == Self.claudeAppBundleID {
+            if case .inUse(let since) = appState { next = .inUse(since: since) } else { next = .inUse(since: Date()) }
+        } else {
+            next = .open
+        }
+        if next != appState { appState = next }
+    }
+
+    // MARK: Scanning
+
+    private func refresh() {
+        guard !scanInFlight else { return }
+        scanInFlight = true
+        Task.detached(priority: .utility) {
+            let found = Self.scan()
+            await MainActor.run {
+                self.sessions = found
+                self.hasLoaded = true
+                self.scanInFlight = false
+            }
+        }
+    }
+
+    /// Real home directory (the sandbox container's `NSHomeDirectory()` is not the user's home).
+    private nonisolated static var realHome: String {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            return String(cString: dir)
+        }
+        return NSHomeDirectory()
+    }
+
+    private nonisolated static func scan() -> [ClaudeSession] {
+        let fm = FileManager.default
+        let projects = URL(fileURLWithPath: realHome).appendingPathComponent(".claude/projects")
+        guard
+            let projectDirs = try? fm.contentsOfDirectory(
+                at: projects, includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles])
+        else { return [] }
+
+        let now = Date()
+        var candidates: [(url: URL, modified: Date)] = []
+        for dir in projectDirs {
+            guard
+                let files = try? fm.contentsOfDirectory(
+                    at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: [.skipsHiddenFiles])
+            else { continue }
+            for file in files where file.pathExtension == "jsonl" {
+                guard
+                    let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+                        .contentModificationDate
+                else { continue }
+                candidates.append((file, modified))
+            }
+        }
+
+        // Live status of running Claude Code processes (~/.claude/sessions/<pid>.json).
+        let live = liveStatuses()
+        let desktopIDs = desktopSessionIDs()
+        candidates.sort { $0.modified > $1.modified }
+        // A session that is waiting on the user always makes the list.
+        candidates.sort { a, b in
+            let wa = live[a.url.deletingPathExtension().lastPathComponent]?.status == "waiting"
+            let wb = live[b.url.deletingPathExtension().lastPathComponent]?.status == "waiting"
+            return wa && !wb
+        }
+        let settings = contextSettings()
+        return candidates.prefix(maxSessions).compactMap { candidate -> ClaudeSession? in
+            // Re-parse a transcript only when its modification date changed.
+            let parsed: ParsedSession
+            if let hit = parseCache.value(for: candidate.url.path), hit.modified == candidate.modified {
+                parsed = hit
+            } else if let fresh = parse(
+                candidate.url, modified: candidate.modified)
+            {
+                parseCache.store(fresh, for: candidate.url.path)
+                parsed = fresh
+            } else {
+                return nil
+            }
+            // "Running" depends on the clock, so it is evaluated on every scan.
+            var session = parsed.session
+            // The limit depends on settings.json, which can change without the transcript changing.
+            session.contextLimit = settings.limit(model: parsed.modelID, tokens: session.contextTokens)
+            let age = now.timeIntervalSince(candidate.modified)
+            if let status = live[session.id] {
+                // Claude Code says what it is doing: trust that over the transcript heuristics.
+                session.isRunning = status.status == "busy"
+                session.needsYou = status.status == "waiting"
+                session.waitingFor = status.waitingFor
+                session.pid = status.pid
+                session.desktopSessionID = status.hostSessionID
+            } else {
+                session.isRunning = age < 5 || (parsed.turnFinished == false && age < staleAfter)
+            }
+            session.desktopSessionID = session.desktopSessionID ?? desktopIDs[session.id]
+            // A question / plan approval the transcript is still waiting on also needs the user.
+            if parsed.awaitingUserTool, age > 2, age < staleAfter, !session.needsYou {
+                session.needsYou = true
+                session.isRunning = false
+                session.waitingFor = session.waitingFor ?? "your answer"
+            }
+            return session
+        }
+    }
+
+    private struct ParsedSession {
+        var modified: Date
+        var turnFinished: Bool?
+        var modelID: String?
+        /// The last assistant turn ended on a tool that waits for the user (question, plan approval).
+        var awaitingUserTool = false
+        var session: ClaudeSession
+    }
+
+    private struct LiveStatus {
+        var status: String
+        var waitingFor: String?
+        var pid: Int32
+        var hostSessionID: String?
+    }
+
+    /// cliSessionId -> "local_…" for sessions started from the Claude desktop app's Code tab.
+    private nonisolated static func desktopSessionIDs() -> [String: String] {
+        let root = URL(fileURLWithPath: realHome)
+            .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+        else { return [:] }
+        var map: [String: String] = [:]
+        for case let file as URL in enumerator
+        where file.pathExtension == "json" && file.lastPathComponent.hasPrefix("local_") {
+            guard let data = try? Data(contentsOf: file),
+                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let local = json["sessionId"] as? String,
+                let cli = json["cliSessionId"] as? String
+            else { continue }
+            map[cli] = local
+        }
+        return map
+    }
+
+    /// Reads ~/.claude/sessions/<pid>.json, written by every running Claude Code process
+    /// (status: "busy" / "waiting" / "idle"). Files of processes that have exited are skipped.
+    private nonisolated static func liveStatuses() -> [String: LiveStatus] {
+        let dir = URL(fileURLWithPath: realHome).appendingPathComponent(".claude/sessions")
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        else { return [:] }
+        var result: [String: LiveStatus] = [:]
+        for file in files where file.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: file),
+                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let sessionID = json["sessionId"] as? String,
+                let status = json["status"] as? String,
+                let pid = (json["pid"] as? NSNumber)?.int32Value,
+                processIsAlive(pid)
+            else { continue }
+            result[sessionID] = LiveStatus(
+                status: status, waitingFor: json["waitingFor"] as? String, pid: pid,
+                hostSessionID: json["hostSessionId"] as? String)
+        }
+        return result
+    }
+
+    private nonisolated static func processIsAlive(_ pid: Int32) -> Bool {
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM  // exists, just not ours to signal (sandbox)
+    }
+
+    private final class ParseCache: @unchecked Sendable {
+        private var storage: [String: ParsedSession] = [:]
+        private let lock = NSLock()
+
+        func value(for path: String) -> ParsedSession? {
+            lock.lock(); defer { lock.unlock() }
+            return storage[path]
+        }
+
+        func store(_ value: ParsedSession, for path: String) {
+            lock.lock(); defer { lock.unlock() }
+            storage[path] = value
+        }
+    }
+
+    private nonisolated static let parseCache = ParseCache()
+
+    /// Context-window hints from `~/.claude/settings.json`:
+    /// - `modelSettings.<model id>.autoCompactWindow` (e.g. 1000000) is the window chosen for that model;
+    /// - a `model` value ending in "[1m]" marks the default model as 1M.
+    private struct ContextSettings {
+        var windowByModel: [String: Int] = [:]
+        var defaultModelIs1M = false
+
+        func limit(model: String?, tokens: Int) -> Int {
+            if let model, let window = windowByModel[model], window > 0 {
+                return max(window, tokens)
+            }
+            return (defaultModelIs1M || tokens > 200_000) ? 1_000_000 : 200_000
+        }
+    }
+
+    private nonisolated static func contextSettings() -> ContextSettings {
+        var result = ContextSettings()
+        let url = URL(fileURLWithPath: realHome).appendingPathComponent(".claude/settings.json")
+        guard let data = try? Data(contentsOf: url),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return result }
+        if let model = json["model"] as? String {
+            result.defaultModelIs1M = model.lowercased().contains("[1m]")
+        }
+        if let perModel = json["modelSettings"] as? [String: Any] {
+            for (id, value) in perModel {
+                if let window = ((value as? [String: Any])?["autoCompactWindow"] as? NSNumber)?.intValue {
+                    result.windowByModel[id] = window
+                }
+            }
+        }
+        return result
+    }
+
+    // MARK: Transcript parsing
+
+    private nonisolated static func parse(
+        _ url: URL, modified: Date
+    ) -> ParsedSession? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+
+        // Only the tail matters; transcripts can be many MB.
+        let window: UInt64 = 768 * 1024
+        let size = (try? handle.seekToEnd()) ?? 0
+        let start = size > window ? size - window : 0
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return nil }
+
+        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
+        if start > 0, !lines.isEmpty { lines.removeFirst() }  // first line is cut off
+
+        var title: String?
+        var lastPrompt: String?
+        var cwd: String?
+        var model: String?
+        var turnFinished: Bool?
+        var contextTokens: Int?
+        var awaitingUserTool = false
+
+        for line in lines.reversed() {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
+            else { continue }
+            let type = obj["type"] as? String
+
+            if title == nil, type == "custom-title", let t = obj["customTitle"] as? String {
+                title = t
+            }
+            if lastPrompt == nil, type == "last-prompt", let p = obj["lastPrompt"] as? String {
+                lastPrompt = p
+            }
+            if cwd == nil, let c = obj["cwd"] as? String { cwd = c }
+
+            guard (type == "assistant" || type == "user"),
+                (obj["isSidechain"] as? Bool) != true
+            else { continue }
+            let message = obj["message"] as? [String: Any]
+
+            if turnFinished == nil {
+                if type == "assistant" {
+                    let stop = message?["stop_reason"] as? String
+                    if stop == "tool_use", let parts = message?["content"] as? [[String: Any]] {
+                        let names = parts.compactMap { $0["type"] as? String == "tool_use" ? $0["name"] as? String : nil }
+                        awaitingUserTool = names.contains { userTools.contains($0) }
+                    }
+                    turnFinished = stop == "end_turn" || stop == "stop_sequence" || stop == "max_tokens"
+                } else {
+                    // A user entry (prompt or tool result) means Claude owes a reply,
+                    // unless the user interrupted.
+                    turnFinished = isInterruption(message)
+                }
+            }
+
+            if contextTokens == nil, type == "assistant", let usage = message?["usage"] as? [String: Any] {
+                func n(_ key: String) -> Int { (usage[key] as? NSNumber)?.intValue ?? 0 }
+                let total = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens")
+                if total > 0 {
+                    contextTokens = total
+                    model = message?["model"] as? String
+                }
+            }
+
+            if title != nil, cwd != nil, turnFinished != nil, contextTokens != nil { break }
+        }
+
+        let tokens = contextTokens ?? 0
+        let session = ClaudeSession(
+            id: url.deletingPathExtension().lastPathComponent,
+            title: displayTitle(title: title, prompt: lastPrompt),
+            project: cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Claude",
+            model: prettyModel(model),
+            isRunning: false,
+            lastActivity: modified,
+            contextTokens: tokens,
+            contextLimit: 0)  // filled in by scan() from settings
+        return ParsedSession(
+            modified: modified, turnFinished: turnFinished, modelID: model,
+            awaitingUserTool: awaitingUserTool, session: session)
+    }
+
+    /// Tools that stop and wait for the user to answer.
+    private nonisolated static let userTools: Set<String> = ["AskUserQuestion", "ExitPlanMode"]
+
+    private nonisolated static func isInterruption(_ message: [String: Any]?) -> Bool {
+        let content = message?["content"]
+        var text = ""
+        if let s = content as? String {
+            text = s
+        } else if let parts = content as? [[String: Any]] {
+            text = parts.compactMap { $0["text"] as? String }.joined()
+        }
+        return text.hasPrefix("[Request interrupted")
+    }
+
+    private nonisolated static func displayTitle(title: String?, prompt: String?) -> String {
+        if let title, !title.isEmpty { return title }
+        if let prompt {
+            let oneLine = prompt.replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            if !oneLine.isEmpty { return String(oneLine.prefix(60)) }
+        }
+        return "Untitled session"
+    }
+
+    /// "claude-sonnet-5-5" -> "Sonnet 5.5", "claude-opus-4-20250514" -> "Opus 4"
+    private nonisolated static func prettyModel(_ id: String?) -> String {
+        guard var id, !id.isEmpty else { return "" }
+        if id.hasPrefix("claude-") { id.removeFirst("claude-".count) }
+        let parts = id.split(separator: "-").map(String.init)
+        guard let family = parts.first else { return "" }
+        let numbers = parts.dropFirst().filter { $0.count <= 2 && Int($0) != nil }
+        let version = numbers.joined(separator: ".")
+        return version.isEmpty ? family.capitalized : "\(family.capitalized) \(version)"
+    }
+}

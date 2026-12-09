@@ -143,6 +143,18 @@
 		B1F747F92EC7E94000F841DB /* LottieView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F747F82EC7E94000F841DB /* LottieView.swift */; };
 		B1FEB4992C7686630066EBBC /* PanGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1FEB4982C7686630066EBBC /* PanGesture.swift */; };
 		F38DE6482D8243E7008B5C6D /* BatteryActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F38DE6472D8243E2008B5C6D /* BatteryActivityManager.swift */; };
+		A1B2C3D4E5F6071800000002 /* SystemStatsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000001 /* SystemStatsManager.swift */; };
+		A1B2C3D4E5F6071800000004 /* SystemStatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000003 /* SystemStatsView.swift */; };
+		A1B2C3D4E5F6071800000012 /* ClaudeActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000011 /* ClaudeActivityManager.swift */; };
+		A1B2C3D4E5F6071800000014 /* ClaudeActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000013 /* ClaudeActivityView.swift */; };
+		A1B2C3D4E5F6071800000022 /* NotchMascotModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000021 /* NotchMascotModel.swift */; };
+		A1B2C3D4E5F6071800000024 /* MascotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000023 /* MascotView.swift */; };
+		A1B2C3D4E5F6071800000032 /* PomodoroManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000031 /* PomodoroManager.swift */; };
+		A1B2C3D4E5F6071800000034 /* PomodoroView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000033 /* PomodoroView.swift */; };
+		A1B2C3D4E5F6071800000042 /* ClaudeRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000041 /* ClaudeRunView.swift */; };
+		A1B2C3D4E5F6071800000052 /* ClipboardHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000051 /* ClipboardHistory.swift */; };
+		A1B2C3D4E5F6071800000062 /* WeatherManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000061 /* WeatherManager.swift */; };
+		A1B2C3D4E5F6071800000054 /* ClipboardNotesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071800000053 /* ClipboardNotesView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -309,6 +321,18 @@
 		B1F747F82EC7E94000F841DB /* LottieView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LottieView.swift; sourceTree = "<group>"; };
 		B1FEB4982C7686630066EBBC /* PanGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanGesture.swift; sourceTree = "<group>"; };
 		F38DE6472D8243E2008B5C6D /* BatteryActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryActivityManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000001 /* SystemStatsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemStatsManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000003 /* SystemStatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemStatsView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000011 /* ClaudeActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeActivityManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000013 /* ClaudeActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeActivityView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000021 /* NotchMascotModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchMascotModel.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000023 /* MascotView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MascotView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000031 /* PomodoroManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PomodoroManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000033 /* PomodoroView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PomodoroView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000041 /* ClaudeRunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeRunView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000051 /* ClipboardHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardHistory.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000061 /* WeatherManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6071800000053 /* ClipboardNotesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardNotesView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -495,6 +519,12 @@
 				B18654302C6F4590000B926A /* Settings */,
 				B186542F2C6F455E000B926A /* Notch */,
 				9A0887332C7AFF7E00C160EA /* Tabs */,
+				A1B2C3D4E5F6071800000005 /* Stats */,
+				A1B2C3D4E5F6071800000015 /* Claude */,
+				A1B2C3D4E5F6071800000025 /* Mascot */,
+				A1B2C3D4E5F6071800000035 /* Pomodoro */,
+				A1B2C3D4E5F6071800000045 /* Game */,
+				A1B2C3D4E5F6071800000055 /* Clipboard */,
 				B186542E2C6F453B000B926A /* Music */,
 				14D570BF2C5EA5870011E668 /* AnimatedFace.swift */,
 				14288DE72C6E01C800B9F80C /* ProgressIndicator.swift */,
@@ -512,6 +542,11 @@
 			children = (
 				11D58EA12E760AE100FA8377 /* ImageService.swift */,
 				F38DE6472D8243E2008B5C6D /* BatteryActivityManager.swift */,
+				A1B2C3D4E5F6071800000001 /* SystemStatsManager.swift */,
+				A1B2C3D4E5F6071800000011 /* ClaudeActivityManager.swift */,
+				A1B2C3D4E5F6071800000031 /* PomodoroManager.swift */,
+				A1B2C3D4E5F6071800000051 /* ClipboardHistory.swift */,
+				A1B2C3D4E5F6071800000061 /* WeatherManager.swift */,
 				112FB7342CCF16F70015238C /* NotchSpaceManager.swift */,
 				147163992C5D35FF0068B555 /* MusicManager.swift */,
 				149E0B962C737D00006418B1 /* WebcamManager.swift */,
@@ -636,6 +671,55 @@
 				1153BD902D986DB300979FB0 /* PlaybackState.swift */,
 			);
 			path = models;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6071800000025 /* Mascot */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6071800000021 /* NotchMascotModel.swift */,
+				A1B2C3D4E5F6071800000023 /* MascotView.swift */,
+			);
+			path = Mascot;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6071800000055 /* Clipboard */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6071800000053 /* ClipboardNotesView.swift */,
+			);
+			path = Clipboard;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6071800000045 /* Game */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6071800000041 /* ClaudeRunView.swift */,
+			);
+			path = Game;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6071800000035 /* Pomodoro */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6071800000033 /* PomodoroView.swift */,
+			);
+			path = Pomodoro;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6071800000015 /* Claude */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6071800000013 /* ClaudeActivityView.swift */,
+			);
+			path = Claude;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F6071800000005 /* Stats */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F6071800000003 /* SystemStatsView.swift */,
+			);
+			path = Stats;
 			sourceTree = "<group>";
 		};
 		9A0887332C7AFF7E00C160EA /* Tabs */ = {
@@ -995,6 +1079,18 @@
 				118EBE3B2E9720C500D54B5A /* ShelfStateViewModel.swift in Sources */,
 				11F747CE2EC75CEA00F841DB /* DragPreviewView.swift in Sources */,
 				F38DE6482D8243E7008B5C6D /* BatteryActivityManager.swift in Sources */,
+				A1B2C3D4E5F6071800000002 /* SystemStatsManager.swift in Sources */,
+				A1B2C3D4E5F6071800000004 /* SystemStatsView.swift in Sources */,
+				A1B2C3D4E5F6071800000012 /* ClaudeActivityManager.swift in Sources */,
+				A1B2C3D4E5F6071800000014 /* ClaudeActivityView.swift in Sources */,
+				A1B2C3D4E5F6071800000022 /* NotchMascotModel.swift in Sources */,
+				A1B2C3D4E5F6071800000024 /* MascotView.swift in Sources */,
+				A1B2C3D4E5F6071800000032 /* PomodoroManager.swift in Sources */,
+				A1B2C3D4E5F6071800000034 /* PomodoroView.swift in Sources */,
+				A1B2C3D4E5F6071800000042 /* ClaudeRunView.swift in Sources */,
+				A1B2C3D4E5F6071800000052 /* ClipboardHistory.swift in Sources */,
+				A1B2C3D4E5F6071800000062 /* WeatherManager.swift in Sources */,
+				A1B2C3D4E5F6071800000054 /* ClipboardNotesView.swift in Sources */,
 				B10348D92C74E56000475897 /* ConditionalModifier.swift in Sources */,
 				118D1FD12E98FF5F00A2FF63 /* SharingStateManager.swift in Sources */,
 				14D570C22C5EAFBF0011E668 /* EmptyState.swift in Sources */,
@@ -1234,8 +1330,8 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = boringNotch/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Boring Notch";
-				INFOPLIST_KEY_CFBundleName = "Boring Notch";
+				INFOPLIST_KEY_CFBundleDisplayName = notchmac;
+				INFOPLIST_KEY_CFBundleName = notchmac;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSBackgroundOnly = NO;
 				INFOPLIST_KEY_LSUIElement = YES;
@@ -1251,7 +1347,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 2.7.3;
 				PRODUCT_BUNDLE_IDENTIFIER = theboringteam.boringnotch;
-				PRODUCT_NAME = "Boring Notch";
+				PRODUCT_NAME = notchmac;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_STRICT_CONCURRENCY = targeted;
@@ -1288,8 +1384,8 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = boringNotch/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "Boring Notch";
-				INFOPLIST_KEY_CFBundleName = "Boring Notch";
+				INFOPLIST_KEY_CFBundleDisplayName = notchmac;
+				INFOPLIST_KEY_CFBundleName = notchmac;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSBackgroundOnly = NO;
 				INFOPLIST_KEY_LSUIElement = YES;
@@ -1305,7 +1401,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 2.7.3;
 				PRODUCT_BUNDLE_IDENTIFIER = theboringteam.boringnotch;
-				PRODUCT_NAME = "Boring Notch";
+				PRODUCT_NAME = notchmac;
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_STRICT_CONCURRENCY = targeted;

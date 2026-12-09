@@ -417,6 +417,9 @@ struct EventListView: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    if let meeting = event.meetingURL, event.eventStatus != .ended {
+                        JoinMeetingButton(url: meeting, live: event.eventStatus == .inProgress)
+                    }
                     VStack(alignment: .trailing, spacing: 4) {
                         if event.isAllDay {
                             Text("All-day")
@@ -439,6 +442,30 @@ struct EventListView: View {
                         ? 0.6 : 1.0)
             )
         }
+    }
+}
+
+/// "Join" pill for events with a Zoom / Meet / Teams link. Green while the meeting is on.
+struct JoinMeetingButton: View {
+    let url: URL
+    var live = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            openURL(url)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "video.fill").font(.system(size: 8, weight: .bold))
+                Text("Join").font(.system(size: 10, weight: .bold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(live ? Color(red: 0.42, green: 0.85, blue: 0.45) : Color(red: 0.45, green: 0.65, blue: 1.0)))
+        }
+        .buttonStyle(.plain)
+        .help("Join \(url.host ?? "meeting")")
     }
 }
 

@@ -27,6 +27,11 @@ public enum NotchState {
 public enum NotchViews {
     case home
     case shelf
+    case stats
+    case claude
+    case focus
+    case game
+    case clipboard
 }
 
 enum SettingsEnum {

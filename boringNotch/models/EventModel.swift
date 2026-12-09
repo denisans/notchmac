@@ -123,3 +123,36 @@ enum Priority {
     case medium
     case low
 }
+
+// MARK: - Video meeting links
+
+extension EventModel {
+    /// Zoom / Google Meet / Teams / Webex / Slack huddle link found in the event's URL, location or notes.
+    var meetingURL: URL? {
+        if let url, Self.isMeetingLink(url.absoluteString) { return url }
+        for text in [location, notes].compactMap({ $0 }) {
+            if let found = Self.firstMeetingLink(in: text) { return found }
+        }
+        return nil
+    }
+
+    private static let meetingHosts = [
+        "zoom.us/j/", "zoom.us/my/", "zoom.us/w/", "meet.google.com/", "teams.microsoft.com/l/meetup-join",
+        "teams.live.com/meet/", "webex.com/meet/", "webex.com/join/", ".webex.com/", "app.slack.com/huddle/",
+        "whereby.com/", "meet.jit.si/", "chime.aws/",
+    ]
+
+    private static func isMeetingLink(_ s: String) -> Bool {
+        let lower = s.lowercased()
+        return meetingHosts.contains { lower.contains($0) }
+    }
+
+    private static func firstMeetingLink(in text: String) -> URL? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in detector.matches(in: text, options: [], range: range) {
+            if let url = match.url, isMeetingLink(url.absoluteString) { return url }
+        }
+        return nil
+    }
+}

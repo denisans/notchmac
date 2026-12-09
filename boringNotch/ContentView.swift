@@ -23,6 +23,7 @@ struct ContentView: View {
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var brightnessManager = BrightnessManager.shared
     @ObservedObject var volumeManager = VolumeManager.shared
+    @ObservedObject var pomodoro = PomodoroManager.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
@@ -71,8 +72,8 @@ struct ContentView: View {
         {
             chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20)
         } else if !coordinator.expandingView.show && vm.notchState == .closed
-            && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace]
-            && !vm.hideOnClosed
+            && (!musicManager.isPlaying && musicManager.isPlayerIdle)
+            && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed
         {
             chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20)
         }
@@ -102,6 +103,12 @@ struct ContentView: View {
                     .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
                     .background(.black)
                     .clipShape(currentNotchShape)
+                    .overlay {
+                        // Claude is waiting on the user: the notch edge pulses orange.
+                        if vm.notchState == .closed && Defaults[.showClaudeTab] {
+                            NeedsYouPulse(shape: currentNotchShape)
+                        }
+                    }
                     .overlay(alignment: .top) {
                         Rectangle()
                             .fill(.black)
@@ -212,6 +219,11 @@ struct ContentView: View {
         )
         .animation(.smooth, value: gestureProgress)
         .background(dragDetector)
+        .background(MascotDriver())
+        .onAppear {
+            ClipboardHistory.shared.start()
+            WeatherManager.shared.start()
+        }
         .preferredColorScheme(.dark)
         .environmentObject(vm)
         .onChange(of: vm.anyDropZoneTargeting) { _, isTargeted in
@@ -290,7 +302,7 @@ struct ContentView: View {
                       } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
                           MusicLiveActivity()
                               .frame(alignment: .center)
-                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
+                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed  {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
                            BoringHeader()
@@ -349,6 +361,16 @@ struct ContentView: View {
                         NotchHomeView(albumArtNamespace: albumArtNamespace)
                     case .shelf:
                         ShelfView()
+                    case .stats:
+                        SystemStatsView()
+                    case .claude:
+                        ClaudeActivityView()
+                    case .focus:
+                        PomodoroView()
+                    case .game:
+                        ClaudeRunView()
+                    case .clipboard:
+                        ClipboardNotesView()
                     }
                 }
                 .transition(
@@ -364,20 +386,40 @@ struct ContentView: View {
         .onDrop(of: [.fileURL, .url, .utf8PlainText, .plainText, .data], delegate: GeneralDropTargetDelegate(isTargeted: $vm.generalDropTargeting))
     }
 
+    /// The Claude Code mascot, sitting in the notch's right-hand ear (same slot the face / visualizer uses).
+    private var mascotSlot: some View {
+        let slot = max(0, vm.effectiveClosedNotchHeight - 12)
+        return NotchMascotView(size: slot + 4)
+            .allowsHitTesting(false)
+            .frame(width: slot, height: slot)
+    }
+
     @ViewBuilder
     func BoringFaceAnimation() -> some View {
         HStack {
             HStack {
-                Rectangle()
-                    .fill(.clear)
-                    .frame(
-                        width: max(0, vm.effectiveClosedNotchHeight - 12),
-                        height: max(0, vm.effectiveClosedNotchHeight - 12)
-                    )
+                if pomodoro.isActive {
+                    ClosedNotchPomodoro(size: max(0, vm.effectiveClosedNotchHeight - 12))
+                } else {
+                    Rectangle()
+                        .fill(.clear)
+                        .frame(
+                            width: max(0, vm.effectiveClosedNotchHeight - 12),
+                            height: max(0, vm.effectiveClosedNotchHeight - 12)
+                        )
+                }
                 Rectangle()
                     .fill(.black)
                     .frame(width: vm.closedNotchSize.width - 20)
-                MinimalFaceFeatures()
+                if Defaults[.showMascot] {
+                    mascotSlot
+                } else if Defaults[.showNotHumanFace] {
+                    MinimalFaceFeatures()
+                } else {
+                    Color.clear.frame(
+                        width: max(0, vm.effectiveClosedNotchHeight - 12),
+                        height: max(0, vm.effectiveClosedNotchHeight - 12))
+                }
             }
         }.frame(
             height: vm.effectiveClosedNotchHeight,
@@ -449,7 +491,9 @@ struct ContentView: View {
                 )
 
             HStack {
-                if useMusicVisualizer {
+                if Defaults[.showMascot] {
+                    mascotSlot
+                } else if useMusicVisualizer {
                     Rectangle()
                         .fill(
                             Defaults[.coloredSpectrogram]
@@ -657,4 +701,29 @@ struct GeneralDropTargetDelegate: DropDelegate {
     return ContentView()
         .environmentObject(vm)
         .frame(width: vm.notchSize.width, height: vm.notchSize.height)
+}
+
+
+/// Keeps the mascot's data sources running while the mascot is enabled.
+private struct MascotDriver: View {
+    @Default(.showMascot) private var showMascot
+    @State private var running = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onAppear { update() }
+            .onDisappear { if running { NotchMascotModel.shared.stop(); running = false } }
+            .onChange(of: showMascot) { update() }
+    }
+
+    private func update() {
+        if showMascot, !running {
+            NotchMascotModel.shared.start()
+            running = true
+        } else if !showMascot, running {
+            NotchMascotModel.shared.stop()
+            running = false
+        }
+    }
 }

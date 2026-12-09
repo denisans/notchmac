@@ -1176,6 +1176,37 @@ struct Appearance: View {
         Form {
             Section {
                 Toggle("Always show tabs", isOn: $coordinator.alwaysShowTabs)
+                Defaults.Toggle(key: .showSystemStats) {
+                    Text("Show system stats tab (battery, CPU, GPU, memory, storage)")
+                }
+                Defaults.Toggle(key: .showClaudeTab) {
+                    Text("Show Claude tab (running sessions and context left)")
+                }
+                Defaults.Toggle(key: .showPomodoroTab) {
+                    Text("Show Focus tab (Pomodoro timer)")
+                }
+                if Defaults[.showPomodoroTab] {
+                    PomodoroDurationSettings()
+                }
+                Defaults.Toggle(key: .showWeather) {
+                    Text("Show weather in the notch (Location Services + Open-Meteo)")
+                }
+                .onChange(of: Defaults[.showWeather]) { WeatherManager.shared.refresh() }
+                Defaults.Toggle(key: .showClipboardTab) {
+                    Text("Show Clip tab (clipboard history and to-do, stored on this Mac)")
+                }
+                Defaults.Toggle(key: .showGameTab) {
+                    Text("Show Play tab (Claude Run mini game)")
+                }
+                Defaults.Toggle(key: .showMascot) {
+                    Text("Show notch mascot (reacts to Claude, CPU and battery)")
+                }
+                MascotLevelRow()
+                    .disabled(!Defaults[.showMascot])
+                Defaults.Toggle(key: .mascotSound) {
+                    Text("Play mascot sounds (Claude finished, reactions)")
+                }
+                .disabled(!Defaults[.showMascot])
                 Defaults.Toggle(key: .settingsIconInNotch) {
                     Text("Show settings icon in notch")
                 }
@@ -1796,4 +1827,29 @@ func warningBadge(_ text: String, _ description: String) -> some View {
 
 #Preview {
     HUD()
+}
+
+/// Focus / break lengths for the Pomodoro timer (applied from the next round).
+private struct PomodoroDurationSettings: View {
+    @Default(.pomodoroFocusMinutes) var focus
+    @Default(.pomodoroBreakMinutes) var shortBreak
+    @Default(.pomodoroLongBreakMinutes) var longBreak
+
+    var body: some View {
+        Stepper("Focus: \(focus) min", value: $focus, in: 5...90, step: 5)
+        Stepper("Short break: \(shortBreak) min", value: $shortBreak, in: 1...30)
+        Stepper("Long break: \(longBreak) min", value: $longBreak, in: 5...60, step: 5)
+    }
+}
+
+/// Shows the mascot's level and what earns XP.
+private struct MascotLevelRow: View {
+    @ObservedObject private var progress = MascotProgress.shared
+
+    var body: some View {
+        LabeledContent("Mascot level") {
+            Text(progress.progressText).monospacedDigit()
+        }
+        .help("XP: +2 when Claude finishes a task, +5 per Pomodoro focus round, +3 for a new Claude Run record. Unlocks: bow tie (Lv 3), sunglasses (Lv 5), crown (Lv 10).")
+    }
 }
