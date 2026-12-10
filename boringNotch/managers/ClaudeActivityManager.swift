@@ -70,6 +70,8 @@ final class ClaudeActivityManager: ObservableObject {
     @Published private(set) var sessions: [ClaudeSession] = []
     @Published private(set) var hasLoaded = false
     @Published private(set) var appState: ClaudeAppState = .notRunning
+    /// The chat most recently opened in the Claude app (from its local cache).
+    @Published private(set) var currentChat: ClaudeChat?
 
     nonisolated static let claudeAppBundleID = "com.anthropic.claudefordesktop"
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -192,7 +194,9 @@ final class ClaudeActivityManager: ObservableObject {
         scanInFlight = true
         Task.detached(priority: .utility) {
             let found = Self.scan()
+            let chat = ClaudeChatReader.latest()
             await MainActor.run {
+                if self.currentChat != chat { self.currentChat = chat }
                 self.sessions = found
                 self.hasLoaded = true
                 self.scanInFlight = false
@@ -807,5 +811,237 @@ final class ClaudeUsageManager: ObservableObject {
         let numbers = parts.dropFirst().filter { $0.count <= 2 && Int($0) != nil }
         let version = numbers.joined(separator: ".")
         return version.isEmpty ? family.capitalized : "\(family.capitalized) \(version)"
+    }
+}
+
+// MARK: - Current Claude app chat (notchmac)
+
+/// The chat most recently opened in the Claude app.
+struct ClaudeChat: Equatable {
+    var id: String
+    /// Your first message in the chat (chat names aren't kept on the Mac).
+    var title: String
+    /// Your latest message.
+    var lastMessage: String?
+    var messageCount: Int?
+    var lastOpened: Date
+    var updated: Date?
+}
+
+/// Reads the Claude app's own cache of open chats (Chromium IndexedDB, claude-conversation-store).
+/// Only the write-ahead log is read: it holds what changed recently, which is the chat in use.
+/// Read-only and local; nothing leaves the Mac.
+enum ClaudeChatReader {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cached: (size: Int, mtime: Date, chat: ClaudeChat?)?
+
+    static var dbDir: URL {
+        URL(fileURLWithPath: ClaudeActivityManager.realHome)
+            .appendingPathComponent("Library/Application Support/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb")
+    }
+
+    static func latest() -> ClaudeChat? {
+        let fm = FileManager.default
+        guard let logs = try? fm.contentsOfDirectory(at: dbDir, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])
+            .filter({ $0.pathExtension == "log" }),
+              let log = logs.max(by: { modDate($0) < modDate($1) }) else { return nil }
+        let size = (try? log.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let mtime = modDate(log)
+        lock.lock(); defer { lock.unlock() }
+        if let c = cached, c.size == size, c.mtime == mtime { return c.chat }
+        guard let data = try? Data(contentsOf: log) else { return nil }
+        let chat = parse([UInt8](data))
+        cached = (size, mtime, chat)
+        return chat
+    }
+
+    private static func modDate(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    // MARK: Parsing
+
+    static func parse(_ bytes: [UInt8]) -> ClaudeChat? {
+        let payloads = records(bytes).map { rec -> [UInt8] in
+            if let j = find([0xFF, 0x11, 0x02], in: rec), let raw = snappy(Array(rec[(j + 3)...])) { return raw }
+            return rec
+        }
+        // 1. Newest "lastOpenedAt" among conversation records.
+        let uuidKey: [UInt8] = [0x22, 0x10] + Array("conversationUuid".utf8) + [0x22, 0x24]
+        let openedKey: [UInt8] = [0x22, 0x0C] + Array("lastOpenedAtN".utf8)
+        let updatedKey: [UInt8] = [0x22, 0x15] + Array("conversationUpdatedAtN".utf8)
+        let countKey: [UInt8] = [0x22, 0x0C] + Array("messageCountI".utf8)
+        var best: (opened: Double, id: String, updated: Double?, count: Int?)?
+        for p in payloads {
+            var from = 0
+            while let at = find(uuidKey, in: p, from: from) {
+                from = at + uuidKey.count
+                guard at + uuidKey.count + 36 <= p.count,
+                      let id = String(bytes: p[(at + uuidKey.count)..<(at + uuidKey.count + 36)], encoding: .ascii)
+                else { continue }
+                let window = Array(p[at..<min(p.count, at + 900)])
+                guard let o = find(openedKey, in: window), let opened = double(window, o + openedKey.count),
+                      opened > 1.6e12, opened < 2.2e12 else { continue }
+                if best == nil || opened > best!.opened {
+                    var updated: Double?
+                    if let u = find(updatedKey, in: window) { updated = double(window, u + updatedKey.count) }
+                    var count: Int?
+                    if let c = find(countKey, in: window) {
+                        var i = c + countKey.count
+                        if let z = varint(window, &i) { count = Int(z >> 1) ^ -Int(z & 1) }
+                    }
+                    best = (opened, id, updated, count)
+                }
+            }
+        }
+        guard let best else { return nil }
+
+        // 2. The newest copy of that chat's transcript: your first and latest messages.
+        let idBytes = Array(best.id.utf8)
+        let humanKey: [UInt8] = [0x22, 0x06] + Array("sender".utf8) + [0x22, 0x05] + Array("human".utf8)
+        let typeText: [UInt8] = [0x22, 0x04] + Array("type".utf8) + [0x22, 0x04] + Array("text".utf8)
+        let textKey: [UInt8] = [0x22, 0x04] + Array("text".utf8)
+        var transcript: [UInt8]?
+        for p in payloads where find(humanKey, in: p) != nil && find(idBytes, in: p) != nil { transcript = p }
+        var messages: [String] = []
+        if let t = transcript {
+            var from = 0
+            while let h = find(humanKey, in: t, from: from) {
+                from = h + humanKey.count
+                let window = Array(t[h..<min(t.count, h + 8000)])
+                guard let a = find(typeText, in: window),
+                      let k = find(textKey, in: window, from: a + typeText.count),
+                      let text = v8String(window, k + textKey.count) else { continue }
+                let clean = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+                    .trimmingCharacters(in: .whitespaces)
+                if !clean.isEmpty { messages.append(clean) }
+            }
+        }
+        return ClaudeChat(
+            id: best.id,
+            title: messages.first.map { String($0.prefix(80)) } ?? "Chat",
+            lastMessage: messages.count > 1 ? messages.last.map { String($0.prefix(120)) } : nil,
+            messageCount: best.count,
+            lastOpened: Date(timeIntervalSince1970: best.opened / 1000),
+            updated: best.updated.map { Date(timeIntervalSince1970: $0 / 1000) })
+    }
+
+    /// LevelDB log: 32 KB blocks of [crc32 (4) | length (2) | type (1) | data] fragments.
+    private static func records(_ d: [UInt8]) -> [[UInt8]] {
+        var out: [[UInt8]] = []
+        var pos = 0
+        var buf: [UInt8] = []
+        let block = 32768
+        while pos + 7 <= d.count {
+            let left = block - pos % block
+            if left < 7 { pos += left; continue }
+            let len = Int(d[pos + 4]) | Int(d[pos + 5]) << 8
+            let type = d[pos + 6]
+            let start = pos + 7
+            let end = min(d.count, start + len)
+            pos = end
+            if type == 0 && len == 0 { let r = pos % block; if r != 0 { pos += block - r }; continue }
+            let frag = Array(d[start..<end])
+            switch type {
+            case 1: out.append(frag)
+            case 2: buf = frag
+            case 3: buf += frag
+            case 4: buf += frag; out.append(buf); buf = []
+            default: break
+            }
+        }
+        return out
+    }
+
+    /// Raw Snappy (what Chromium uses for large IndexedDB values).
+    private static func snappy(_ b: [UInt8]) -> [UInt8]? {
+        var i = 0
+        guard let n = varint(b, &i), n < 64 << 20 else { return nil }
+        var out = [UInt8](); out.reserveCapacity(Int(n))
+        while i < b.count && out.count < Int(n) {
+            let tag = b[i]; i += 1
+            if tag & 3 == 0 {
+                var len = Int(tag >> 2)
+                if len >= 60 {
+                    let nb = len - 59
+                    guard i + nb <= b.count else { return nil }
+                    len = 0
+                    for k in 0..<nb { len |= Int(b[i + k]) << (8 * k) }
+                    i += nb
+                }
+                len += 1
+                guard i + len <= b.count else { return nil }
+                out += b[i..<(i + len)]; i += len
+                continue
+            }
+            var len: Int, off: Int
+            switch tag & 3 {
+            case 1:
+                guard i < b.count else { return nil }
+                len = Int((tag >> 2) & 7) + 4; off = Int(tag >> 5) << 8 | Int(b[i]); i += 1
+            case 2:
+                guard i + 2 <= b.count else { return nil }
+                len = Int(tag >> 2) + 1; off = Int(b[i]) | Int(b[i + 1]) << 8; i += 2
+            default:
+                guard i + 4 <= b.count else { return nil }
+                len = Int(tag >> 2) + 1
+                off = Int(b[i]) | Int(b[i + 1]) << 8 | Int(b[i + 2]) << 16 | Int(b[i + 3]) << 24; i += 4
+            }
+            guard off > 0, off <= out.count else { return nil }
+            for _ in 0..<len { out.append(out[out.count - off]) }
+        }
+        return out
+    }
+
+    private static func varint(_ b: [UInt8], _ i: inout Int) -> UInt64? {
+        var r: UInt64 = 0, s: UInt64 = 0
+        while i < b.count, s < 64 {
+            let c = b[i]; i += 1
+            r |= UInt64(c & 0x7F) << s
+            if c < 0x80 { return r }
+            s += 7
+        }
+        return nil
+    }
+
+    private static func double(_ b: [UInt8], _ at: Int) -> Double? {
+        guard at + 8 <= b.count else { return nil }
+        var bits: UInt64 = 0
+        for k in 0..<8 { bits |= UInt64(b[at + k]) << (8 * k) }
+        return Double(bitPattern: bits)
+    }
+
+    /// A V8-serialized string: one-byte ("), two-byte (c) or UTF-8 (S), maybe after padding.
+    private static func v8String(_ b: [UInt8], _ at: Int) -> String? {
+        var i = at
+        while i < b.count && b[i] == 0 { i += 1 }
+        guard i < b.count else { return nil }
+        let tag = b[i]; i += 1
+        guard let len = varint(b, &i), i + Int(len) <= b.count else { return nil }
+        let slice = Array(b[i..<(i + Int(len))])
+        switch tag {
+        case 0x22: return String(bytes: slice, encoding: .isoLatin1)
+        case 0x63: return String(bytes: slice, encoding: .utf16LittleEndian)
+        case 0x53: return String(bytes: slice, encoding: .utf8)
+        default: return nil
+        }
+    }
+
+    private static func find(_ needle: [UInt8], in hay: [UInt8], from: Int = 0) -> Int? {
+        guard !needle.isEmpty, hay.count >= needle.count, from <= hay.count - needle.count else { return nil }
+        let first = needle[0]
+        let last = hay.count - needle.count
+        return hay.withUnsafeBufferPointer { h -> Int? in
+            var i = from
+            while i <= last {
+                if h[i] == first {
+                    var ok = true
+                    for k in 1..<needle.count where h[i + k] != needle[k] { ok = false; break }
+                    if ok { return i }
+                }
+                i += 1
+            }
+            return nil
+        }
     }
 }

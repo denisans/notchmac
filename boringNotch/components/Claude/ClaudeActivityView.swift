@@ -27,7 +27,7 @@ struct ClaudeActivityView: View {
                     ClaudeTokensCard(usage: usage.usage)
                         .frame(width: cardWidth)
                     if showApp {
-                        ClaudeAppCard(state: activity.appState)
+                        ClaudeAppCard(state: activity.appState, chat: activity.currentChat)
                             .modifier(OpensOnClick(help: "Open the Claude app") { activity.openClaudeApp() })
                             .frame(width: cardWidth)
                     }
@@ -452,6 +452,8 @@ private struct OpensOnClick: ViewModifier {
 /// token count: the card only says whether the app is open or in front.
 private struct ClaudeAppCard: View {
     let state: ClaudeAppState
+    /// The chat open in the app, when its cache shows one.
+    var chat: ClaudeChat?
 
     private var inUse: Bool {
         if case .inUse = state { return true }
@@ -478,30 +480,69 @@ private struct ClaudeAppCard: View {
                     }
                 }
 
-                Text("Claude app")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.top, 5)
-
-                Text("Chat")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.gray)
-                    .padding(.top, 1)
-
-                Spacer(minLength: 4)
-
-                HStack(alignment: .top, spacing: 5) {
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(inUse ? StatsStyle.accent : .gray)
-                    Text("Chat tokens aren't stored on this Mac")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.gray)
+                if let chat {
+                    Text(chat.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 5)
+
+                    Text(chatSubtitle(chat))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .lineLimit(1)
+                        .padding(.top, 1)
+
+                    Spacer(minLength: 4)
+
+                    if let last = chat.lastMessage {
+                        HStack(alignment: .top, spacing: 5) {
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(inUse ? StatsStyle.accent : .gray)
+                                .padding(.top, 1)
+                            Text(last)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    Text("Claude app")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.top, 5)
+
+                    Text("Chat")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .padding(.top, 1)
+
+                    Spacer(minLength: 4)
+
+                    HStack(alignment: .top, spacing: 5) {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(inUse ? StatsStyle.accent : .gray)
+                        Text("Open a chat to see it here")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.gray)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
+    }
+
+    private func chatSubtitle(_ chat: ClaudeChat) -> String {
+        var parts = ["Chat"]
+        if let n = chat.messageCount, n > 0 { parts.append("\(n) messages") }
+        let ago = Int(Date().timeIntervalSince(chat.updated ?? chat.lastOpened))
+        parts.append(ago < 60 ? "active now" : ago < 3600 ? "\(ago / 60)m ago" : ago < 86_400 ? "\(ago / 3600)h ago" : "\(ago / 86_400)d ago")
+        return parts.joined(separator: " · ")
     }
 
     private func duration(from start: Date, to now: Date) -> String {
