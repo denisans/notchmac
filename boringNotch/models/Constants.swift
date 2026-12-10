@@ -131,6 +131,8 @@ extension Defaults.Keys {
     static let enableLyrics = Key<Bool>("enableLyrics", default: false)
     /// notchmac: lyrics on/off (closed-notch line + player line). Toggled from the player, the notch menu or Settings.
     static let showLyrics = Key<Bool>("showLyrics", default: true)
+    /// notchmac: the player shows three lyric lines instead of title + artist + one line (click the lyrics to switch).
+    static let lyricsExpanded = Key<Bool>("lyricsExpanded", default: false)
     static let musicControlSlots = Key<[MusicControlButton]>(
         "musicControlSlots",
         default: MusicControlButton.defaultLayout

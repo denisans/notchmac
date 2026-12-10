@@ -509,6 +509,21 @@ class MusicManager: ObservableObject {
     /// True when there are time-synced lines to follow along with.
     var hasSyncedLyrics: Bool { !syncedLyrics.isEmpty }
 
+    /// The line before, the current line and the line after, for the expanded lyrics view.
+    /// `index` changes whenever the current line does (-1 before the first line).
+    func lyricWindow(at elapsed: Double) -> (index: Int, previous: String, current: String, next: String) {
+        guard !syncedLyrics.isEmpty else { return (-1, "", currentLyrics, "") }
+        var low = 0, high = syncedLyrics.count - 1, idx = -1
+        while low <= high {
+            let mid = (low + high) / 2
+            if syncedLyrics[mid].time <= elapsed { idx = mid; low = mid + 1 } else { high = mid - 1 }
+        }
+        let prev = idx >= 1 ? syncedLyrics[idx - 1].text : ""
+        let cur = idx >= 0 ? syncedLyrics[idx].text : "♪"
+        let next = idx + 1 < syncedLyrics.count ? syncedLyrics[idx + 1].text : ""
+        return (idx, prev, cur, next)
+    }
+
     func lyricLine(at elapsed: Double) -> String {
         guard !syncedLyrics.isEmpty else { return currentLyrics }
         if elapsed < syncedLyrics[0].time { return "♪" }

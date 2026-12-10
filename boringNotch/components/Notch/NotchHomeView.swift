@@ -153,6 +153,7 @@ struct MusicControlsView: View {
     @Default(.musicControlSlots) private var slotConfig
     @Default(.musicControlSlotLimit) private var slotLimit
     @Default(.showLyrics) private var showLyrics
+    @Default(.lyricsExpanded) private var lyricsExpanded
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -173,7 +174,21 @@ struct MusicControlsView: View {
         .padding(.leading, 5)
     }
 
+    @ViewBuilder
     private func songInfo(width: CGFloat) -> some View {
+        if showLyrics && lyricsExpanded && musicManager.hasSyncedLyrics {
+            ExpandedLyricsView(width: width)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { lyricsExpanded = false } }
+                .help("Click to show the song title again")
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
+        } else {
+            compactSongInfo(width: width)
+                .transition(.opacity)
+        }
+    }
+
+    private func compactSongInfo(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             MarqueeText(
                 $musicManager.songTitle, font: .headline, nsFont: .headline, textColor: .white,
@@ -210,6 +225,12 @@ struct MusicControlsView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .animation(.easeOut(duration: 0.25), value: line)
                 }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard musicManager.hasSyncedLyrics else { return }
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { lyricsExpanded = true }
+                }
+                .help(musicManager.hasSyncedLyrics ? "Click to show more lyric lines" : "")
             }
         }
     }
@@ -628,6 +649,40 @@ enum LyricsClock {
         guard flattenPlain else { return "" }
         let trimmed = music.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
+    }
+}
+
+/// Three lyric lines (previous, current, next) in place of title + artist + one line.
+struct ExpandedLyricsView: View {
+    @ObservedObject var musicManager = MusicManager.shared
+    let width: CGFloat
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.2)) { timeline in
+            let w = musicManager.lyricWindow(at: LyricsClock.elapsed(at: timeline.date, music: musicManager))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(w.previous.isEmpty ? " " : w.previous)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.38))
+                Text(w.current)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.8)
+                Text(w.next.isEmpty ? " " : w.next)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(width: width, alignment: .leading)
+            .id(w.index)
+            .transition(.asymmetric(
+                insertion: .move(edge: .bottom).combined(with: .opacity),
+                removal: .move(edge: .top).combined(with: .opacity)))
+            .animation(.easeOut(duration: 0.3), value: w.index)
+        }
+        .frame(width: width, height: 47, alignment: .topLeading)
+        .clipped()
     }
 }
 
