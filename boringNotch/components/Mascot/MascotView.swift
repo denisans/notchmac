@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import Defaults
 import SwiftUI
 
 // MARK: - Live view used in the notch
@@ -670,4 +671,86 @@ final class CursorWatcher {
     }
     .padding(20)
     .background(.black)
+}
+
+// MARK: - Animated logo (notchmac)
+
+/// The notchmac logo tile: the mascot under a notch on a dark squircle. Used for the Dock icon.
+struct MascotLogoTile: View {
+    let mood: MascotMood
+    let time: Double
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 185, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color(red: 0.16, green: 0.12, blue: 0.11), Color(red: 0.05, green: 0.045, blue: 0.045)],
+                    startPoint: .top, endPoint: .bottom))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 185, style: .continuous)
+                        .fill(RadialGradient(
+                            colors: [Color(red: 0.85, green: 0.47, blue: 0.34).opacity(0.38), .clear],
+                            center: .center, startRadius: 10, endRadius: 380)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 185, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 4))
+                .frame(width: 824, height: 824)
+                .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+            UnevenRoundedRectangle(bottomLeadingRadius: 46, bottomTrailingRadius: 46)
+                .fill(Color.black)
+                .frame(width: 380, height: 92)
+                .offset(y: -412 + 46)
+            MascotCanvas(mood: mood, size: 420, fixedTime: time)
+                .offset(y: 40)
+        }
+        .frame(width: 1024, height: 1024)
+    }
+}
+
+/// Drives the animated notchmac logo: the menu bar icon always, the Dock icon while it is visible.
+/// Frames follow the mascot's live mood, so the logo works, sleeps and celebrates with Claude.
+@MainActor
+final class MascotLogoAnimator: ObservableObject {
+    static let shared = MascotLogoAnimator()
+    @Published private(set) var menuBarImage = NSImage(size: NSSize(width: 22, height: 18))
+    private var timer: Timer?
+    private var dockWasAnimated = false
+
+    private init() {
+        render()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.render() }
+        }
+    }
+
+    private func render() {
+        let mood = NotchMascotModel.shared.mood
+        let t = Date().timeIntervalSinceReferenceDate
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+
+        if Defaults[.menubarIcon] {
+            let size = NSSize(width: 22, height: 18)
+            let r = ImageRenderer(content: MascotCanvas(mood: mood, size: 16, fixedTime: t)
+                .frame(width: size.width, height: size.height))
+            r.scale = scale
+            r.isOpaque = false
+            if let cg = r.cgImage {
+                menuBarImage = NSImage(cgImage: cg, size: size)
+            }
+        }
+
+        // The Dock icon only shows while Settings (or another window) makes the app a regular app.
+        if NSApp.activationPolicy() == .regular {
+            let r = ImageRenderer(content: MascotLogoTile(mood: mood, time: t))
+            r.scale = 256.0 / 1024.0
+            r.isOpaque = false
+            if let cg = r.cgImage {
+                NSApp.applicationIconImage = NSImage(cgImage: cg, size: NSSize(width: 256, height: 256))
+                dockWasAnimated = true
+            }
+        } else if dockWasAnimated {
+            NSApp.applicationIconImage = nil
+            dockWasAnimated = false
+        }
+    }
 }
