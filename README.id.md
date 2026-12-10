@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/notchmac/logo.gif" width="128" alt="Logo notchmac: maskot Claude di bawah notch" />
+</p>
+
 <h1 align="center">notchmac</h1>
 
 <p align="center">
@@ -27,6 +31,12 @@ terlihat.
 | <img src="docs/notchmac/pill-working.png" width="300" /> | **Claude Code bekerja.** Mengetik dengan titik "berpikir". |
 | <img src="docs/notchmac/pill-needs-you.png" width="300" /> | **Claude butuh kamu.** Mengangkat tangan, dan tepi notch berkedip oranye selama ada sesi yang menunggu izin atau jawabanmu. |
 | <img src="docs/notchmac/pill-focus.png" width="300" /> | **Pomodoro berjalan.** Sisa menit di kiri, dan maskot membaca buku. |
+| <img src="docs/notchmac/pill-lyrics.png" width="300" /> | **Musik diputar.** Baris lirik yang sedang dinyanyikan muncul di bawah notch, pas dengan lagunya. |
+
+Ikon menu bar juga maskot yang sama, bergerak sesuai mood-nya (mengetik saat Claude bekerja, tidur
+saat sepi). Ikon Dock ikut beranimasi selama Settings terbuka.
+
+<img src="docs/notchmac/menubar.gif" width="320" alt="Ikon menu bar beranimasi" />
 
 ## Tab
 
@@ -38,6 +48,15 @@ dan baterai.
 Pemutar musik dan kalender. Acara yang berisi link Zoom, Google Meet, Teams, Webex, Slack huddle,
 Whereby, atau Jitsi mendapat tombol **Join** (biru sebelum mulai, hijau saat berlangsung), dan
 maskot membunyikan lonceng satu menit sebelum meeting.
+
+<img src="docs/notchmac/tab-music.png" width="700" alt="Pemutar musik dengan lirik sinkron" />
+
+- **Lirik**: baris yang sedang dinyanyikan, sinkron dengan lagu (dari [LRCLIB](https://lrclib.net)).
+  Tampilkan atau sembunyikan lewat tombol 💬, klik kanan di notch, atau Settings → Media.
+- **Detail album**: arahkan kursor ke cover, cover membesar dan berkilau, lalu berputar menampilkan
+  nama album, tahun, genre, nomor lagu, dan label (dari iTunes Search API).
+
+<img src="docs/notchmac/album-details.png" width="700" alt="Cover berputar menampilkan detail album saat di-hover" />
 
 ### Stats
 
@@ -131,6 +150,8 @@ Atau buka `boringNotch.xcodeproj` dan jalankan scheme `boringNotch`. Nama app-ny
 - Riwayat clipboard dan to-do disimpan lokal (UserDefaults).
 - Cuaca mengirim koordinat yang dibulatkan ke sekitar 1 km ke Open-Meteo; speed test hanya
   menghubungi server Apple saat diklik.
+- Lirik dan detail album mengirim judul, artis, dan album lagu yang diputar ke LRCLIB dan iTunes
+  Search API milik Apple. Matikan lirik untuk menghentikan pencarian ke LRCLIB.
 
 ## Kredit
 

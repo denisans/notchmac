@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/notchmac/logo.gif" width="128" alt="notchmac logo: the Claude critter under a notch" />
+</p>
+
 <h1 align="center">notchmac</h1>
 
 <p align="center">
@@ -26,6 +30,12 @@ Neither makes the notch wider than Boring Notch's own face, so menu bar icons st
 | <img src="docs/notchmac/pill-working.png" width="300" /> | **Claude Code is working.** Types away with "thinking" dots. |
 | <img src="docs/notchmac/pill-needs-you.png" width="300" /> | **Claude needs you.** Raises its hand and the notch edge pulses orange while a session waits for your permission or answer. |
 | <img src="docs/notchmac/pill-focus.png" width="300" /> | **Pomodoro running.** Minutes left on the left, the critter reads a book. |
+| <img src="docs/notchmac/pill-lyrics.png" width="300" /> | **Music playing.** The current lyric line sits under the notch, in time with the song. |
+
+The menu bar icon is the same critter, animated with its live mood (it types while Claude works,
+naps when things are quiet). It also animates in the Dock while Settings is open.
+
+<img src="docs/notchmac/menubar.gif" width="320" alt="Animated menu bar icon" />
 
 ## Tabs
 
@@ -37,6 +47,15 @@ and battery.
 Music player and calendar. Events with a Zoom, Google Meet, Teams, Webex, Slack huddle, Whereby or
 Jitsi link get a **Join** button (blue before it starts, green while it's on), and the critter rings
 a bell one minute before a meeting.
+
+<img src="docs/notchmac/tab-music.png" width="700" alt="Music player with synced lyrics" />
+
+- **Lyrics**: the current line, synced to the song (from [LRCLIB](https://lrclib.net)). The 💬 button,
+  a right-click on the notch, or Settings → Media shows and hides them.
+- **Album details**: hover the cover and it lifts, catches the light, then flips to show the album,
+  year, genre, track number and label (from the iTunes Search API).
+
+<img src="docs/notchmac/album-details.png" width="700" alt="Hovering the cover flips it to the album details" />
 
 ### Stats
 
@@ -130,6 +149,8 @@ Or open `boringNotch.xcodeproj` and run the `boringNotch` scheme. The app is cal
 - Clipboard history and to-dos are stored locally (UserDefaults).
 - Weather sends coordinates rounded to about 1 km to Open-Meteo; the speed test talks to Apple's
   servers only when you click it.
+- Lyrics and album details send the playing song's title, artist and album to LRCLIB and Apple's
+  iTunes Search API. Turn lyrics off to stop the LRCLIB lookups.
 
 ## Credits
 
