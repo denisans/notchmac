@@ -37,6 +37,7 @@ struct ContentView: View {
     @Default(.useMusicVisualizer) var useMusicVisualizer
 
     @Default(.showNotHumanFace) var showNotHumanFace
+    @Default(.showLyrics) var showLyrics
 
     // Shared interactive spring for movement/resizing to avoid conflicting animations
     private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
@@ -57,6 +58,12 @@ struct ContentView: View {
                 ? cornerRadiusInsets.opened.bottom
                 : cornerRadiusInsets.closed.bottom
         )
+    }
+
+    /// Lyrics strip under the closed notch: on, music playing, and lines we can follow in time.
+    private var showClosedLyrics: Bool {
+        showLyrics && musicManager.isPlaying && musicManager.hasSyncedLyrics
+            && !(coordinator.expandingView.show && coordinator.expandingView.type == .music)
     }
 
     private var computedChinWidth: CGFloat {
@@ -190,6 +197,9 @@ struct ContentView: View {
                     }
                     .sensoryFeedback(.alignment, trigger: haptics)
                     .contextMenu {
+                        Button(showLyrics ? "Hide Lyrics" : "Show Lyrics") {
+                            MusicManager.shared.toggleLyrics()
+                        }
                         Button("Settings") {
                             DispatchQueue.main.async {
                                 SettingsWindowController.shared.showWindow()
@@ -300,8 +310,15 @@ struct ContentView: View {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
                               .transition(.opacity)
                       } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
-                          MusicLiveActivity()
-                              .frame(alignment: .center)
+                          VStack(spacing: 0) {
+                              MusicLiveActivity()
+                                  .frame(alignment: .center)
+                              if showClosedLyrics {
+                                  ClosedNotchLyrics(width: computedChinWidth - 24)
+                                      .transition(.opacity.combined(with: .move(edge: .top)))
+                              }
+                          }
+                          .animation(.smooth(duration: 0.3), value: showClosedLyrics)
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed  {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {

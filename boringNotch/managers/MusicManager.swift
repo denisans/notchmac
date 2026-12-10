@@ -77,6 +77,16 @@ class MusicManager: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Lyrics switched back on: fetch them for the track that is already playing.
+        Defaults.publisher(.showLyrics, options: [])
+            .sink { [weak self] change in
+                guard let self, change.newValue else { return }
+                DispatchQueue.main.async {
+                    self.fetchLyricsIfAvailable(bundleIdentifier: self.bundleIdentifier, title: self.songTitle, artist: self.artistName)
+                }
+            }
+            .store(in: &cancellables)
+
         // Initialize deprecation check asynchronously
         Task { @MainActor in
             do {
@@ -342,10 +352,11 @@ class MusicManager: ObservableObject {
 
     // MARK: - Lyrics
     private func fetchLyricsIfAvailable(bundleIdentifier: String?, title: String, artist: String) {
-        guard Defaults[.enableLyrics], !title.isEmpty else {
+        guard Defaults[.showLyrics], !title.isEmpty else {
             DispatchQueue.main.async {
                 self.isFetchingLyrics = false
                 self.currentLyrics = ""
+                self.syncedLyrics = []
             }
             return
         }
@@ -361,6 +372,7 @@ class MusicManager: ObservableObject {
 
                 self.isFetchingLyrics = true
                 self.currentLyrics = ""
+                self.syncedLyrics = []
                 do {
                     let script = """
                     tell application \"Music\"
@@ -399,6 +411,7 @@ class MusicManager: ObservableObject {
             Task { @MainActor in
                 self.isFetchingLyrics = true
                 self.currentLyrics = ""
+                self.syncedLyrics = []
                 await self.fetchLyricsFromWeb(title: title, artist: artist)
             }
         }
@@ -436,7 +449,7 @@ class MusicManager: ObservableObject {
                 return
             }
             if let jsonArray = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-               let first = jsonArray.first {
+               let first = jsonArray.first(where: { (($0["syncedLyrics"] as? String) ?? "").isEmpty == false }) ?? jsonArray.first {
                 // Prefer plain lyrics (syncedLyrics may also be present)
                 let plain = (first["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let synced = (first["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -488,8 +501,17 @@ class MusicManager: ObservableObject {
         return result.sorted { $0.0 < $1.0 }
     }
 
+    /// Show or hide lyrics everywhere (closed notch + player).
+    func toggleLyrics() {
+        Defaults[.showLyrics].toggle()
+    }
+
+    /// True when there are time-synced lines to follow along with.
+    var hasSyncedLyrics: Bool { !syncedLyrics.isEmpty }
+
     func lyricLine(at elapsed: Double) -> String {
         guard !syncedLyrics.isEmpty else { return currentLyrics }
+        if elapsed < syncedLyrics[0].time { return "♪" }
         // Binary search for last line with time <= elapsed
         var low = 0
         var high = syncedLyrics.count - 1

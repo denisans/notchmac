@@ -118,6 +118,7 @@ struct MusicControlsView: View {
     @State private var lastDragged: Date = .distantPast
     @Default(.musicControlSlots) private var slotConfig
     @Default(.musicControlSlotLimit) private var slotLimit
+    @Default(.showLyrics) private var showLyrics
 
     var body: some View {
         VStack(alignment: .leading) {
@@ -153,22 +154,9 @@ struct MusicControlsView: View {
                 frameWidth: width
             )
             .fontWeight(.medium)
-            if Defaults[.enableLyrics] {
+            if showLyrics {
                 TimelineView(.animation(minimumInterval: 0.25)) { timeline in
-                    let currentElapsed: Double = {
-                        guard musicManager.isPlaying else { return musicManager.elapsedTime }
-                        let delta = timeline.date.timeIntervalSince(musicManager.timestampDate)
-                        let progressed = musicManager.elapsedTime + (delta * musicManager.playbackRate)
-                        return min(max(progressed, 0), musicManager.songDuration)
-                    }()
-                    let line: String = {
-                        if musicManager.isFetchingLyrics { return "Loading lyrics…" }
-                        if !musicManager.syncedLyrics.isEmpty {
-                            return musicManager.lyricLine(at: currentElapsed)
-                        }
-                        let trimmed = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
-                    }()
+                    let line = LyricsClock.line(at: timeline.date, music: musicManager, flattenPlain: true)
                     let isPersian = line.unicodeScalars.contains { scalar in
                         let v = scalar.value
                         return v >= 0x0600 && v <= 0x06FF
@@ -177,13 +165,16 @@ struct MusicControlsView: View {
                         .constant(line),
                         font: .subheadline,
                         nsFont: .subheadline,
-                        textColor: musicManager.isFetchingLyrics ? .gray.opacity(0.7) : .gray,
+                        textColor: musicManager.isFetchingLyrics || !musicManager.hasSyncedLyrics
+                            ? .gray.opacity(0.7) : .white.opacity(0.9),
                         frameWidth: width
                     )
                     .font(isPersian ? .custom("Vazirmatn-Regular", size: NSFont.preferredFont(forTextStyle: .subheadline).pointSize) : .subheadline)
+                    .fontWeight(.semibold)
                     .lineLimit(1)
-                    .opacity(musicManager.isPlaying ? 1 : 0)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .id(line)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .animation(.easeOut(duration: 0.25), value: line)
                 }
             }
         }
@@ -272,6 +263,12 @@ struct MusicControlsView: View {
             HoverButton(icon: "goforward.15", scale: .medium) {
                 MusicManager.shared.skip(seconds: 15)
             }
+        case .lyrics:
+            HoverButton(icon: showLyrics ? "quote.bubble.fill" : "quote.bubble",
+                        iconColor: showLyrics ? .white : .gray, scale: .medium) {
+                MusicManager.shared.toggleLyrics()
+            }
+            .help(showLyrics ? "Hide lyrics" : "Show lyrics")
         case .none:
             Color.clear.frame(height: 1)
         }
@@ -574,5 +571,58 @@ struct CustomSlider: View {
             )
             .animation(.spring(response: 0.35, dampingFraction: 0.7), value: dragging)
         }
+    }
+}
+
+
+// MARK: - Lyrics (notchmac)
+
+/// Works out which lyric line belongs to "now" for a given timeline date.
+enum LyricsClock {
+    static func elapsed(at date: Date, music: MusicManager) -> Double {
+        guard music.isPlaying else { return music.elapsedTime }
+        let delta = date.timeIntervalSince(music.timestampDate)
+        let progressed = music.elapsedTime + (delta * music.playbackRate)
+        return min(max(progressed, 0), max(music.songDuration, 0))
+    }
+
+    /// The line to show. With `flattenPlain`, unsynced lyrics become one long scrolling line;
+    /// otherwise they return "" (the closed notch only shows lines it can follow in time).
+    static func line(at date: Date, music: MusicManager, flattenPlain: Bool) -> String {
+        if music.isFetchingLyrics { return flattenPlain ? "Loading lyrics…" : "" }
+        if music.hasSyncedLyrics { return music.lyricLine(at: elapsed(at: date, music: music)) }
+        guard flattenPlain else { return "" }
+        let trimmed = music.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
+    }
+}
+
+/// The current lyric line, shown in a strip under the closed notch while music plays.
+struct ClosedNotchLyrics: View {
+    @ObservedObject var musicManager = MusicManager.shared
+    let width: CGFloat
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.2)) { timeline in
+            let line = LyricsClock.line(at: timeline.date, music: musicManager, flattenPlain: false)
+            Text(line)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(
+                    Defaults[.coloredSpectrogram]
+                        ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.75)
+                        : Color.white.opacity(0.92)
+                )
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: width)
+                .id(line)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .bottom).combined(with: .opacity),
+                    removal: .move(edge: .top).combined(with: .opacity)))
+                .animation(.easeOut(duration: 0.3), value: line)
+        }
+        .frame(width: width, height: 16)
+        .clipped()
+        .padding(.bottom, 7)
     }
 }

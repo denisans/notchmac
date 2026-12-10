@@ -679,9 +679,9 @@ struct Media: View {
             
             Section {
                 MusicSlotConfigurationView()
-                Defaults.Toggle(key: .enableLyrics) {
+                Defaults.Toggle(key: .showLyrics) {
                     HStack {
-                        Text("Show lyrics below artist name")
+                        Text("Show lyrics (under the notch and below the artist name)")
                         customBadge(text: "Beta")
                     }
                 }
