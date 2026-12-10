@@ -114,7 +114,7 @@ struct ClaudeLimitsCard: View {
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach([usage.fiveHour, usage.week].compactMap { $0 } + usage.otherWindows.prefix(1),
                                     id: \.label) { w in
-                                LimitRow(window: w, now: ctx.date)
+                                LimitRow(window: w, now: ctx.date, fixedTime: fixedTime)
                             }
                         }
                     }
@@ -154,6 +154,19 @@ struct ClaudeLimitsCard: View {
                 }
             }
         }
+        .overlay {
+            if isCritical {
+                CriticalCardGlow(fixedTime: fixedTime)
+            }
+        }
+    }
+
+    /// Fixed animation time for previews / tests.
+    var fixedTime: Double? = nil
+
+    private var isCritical: Bool {
+        ([usage.fiveHour, usage.week].compactMap { $0 } + usage.otherWindows)
+            .contains { $0.remainingPercent() < 15 }
     }
 
     static func ago(_ date: Date) -> String {
@@ -165,34 +178,92 @@ struct ClaudeLimitsCard: View {
     }
 }
 
-private struct LimitRow: View {
+struct LimitRow: View {
     let window: ClaudeRateWindow
     let now: Date
+    /// Fixed animation time for previews / tests (`nil` = live).
+    var fixedTime: Double?
+
+    enum Level { case ok, low, critical }
+
+    static func level(_ left: Double) -> Level {
+        left < 15 ? .critical : left < 40 ? .low : .ok
+    }
 
     var body: some View {
         let left = window.remainingPercent(at: now)
+        let level = Self.level(left)
+        if level == .ok || fixedTime != nil {
+            content(left: left, level: level, t: fixedTime ?? 0)
+        } else {
+            // Only animate while the limit is running low.
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                content(left: left, level: level, t: ctx.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func content(left: Double, level: Level, t: Double) -> some View {
+        // 0...1 waves: a quick heartbeat for critical, a slow breath for low.
+        let beat = Self.heartbeat(t)
+        let breath = 0.5 + 0.5 * sin(t * 2 * .pi / 2.4)
+        let blink = 0.5 + 0.5 * sin(t * 2 * .pi / 1.0)
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .lastTextBaseline, spacing: 4) {
+                if level == .critical {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(StatsStyle.critical)
+                        .opacity(0.35 + 0.65 * blink)
+                }
                 Text(window.label)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85))
                 Spacer(minLength: 2)
                 Text("\(Int(left.rounded()))%")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(level == .critical ? StatsStyle.critical : level == .low ? StatsStyle.warning : .white)
                     .monospacedDigit()
-                Text("left")
+                    .scaleEffect(level == .critical ? 1 + 0.14 * beat : 1, anchor: .trailing)
+                    .shadow(color: level == .critical ? StatsStyle.critical.opacity(0.7 * beat) : .clear, radius: 6)
+                Text(level == .critical ? "left!" : "left")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(level == .critical ? StatsStyle.critical.opacity(0.85) : .gray)
             }
-            GaugeBar(fraction: left / 100, color: color(left), height: 4)
+            ZStack {
+                GaugeBar(fraction: left / 100, color: color(left), height: 4)
+                    .opacity(level == .critical ? 0.55 + 0.45 * blink : level == .low ? 0.75 + 0.25 * breath : 1)
+                    .shadow(color: level == .ok ? .clear : color(left).opacity(level == .critical ? 0.9 * beat : 0.4 * breath),
+                            radius: level == .critical ? 6 : 3)
+                if level == .critical {
+                    // A spark that runs along the empty track, toward what's left.
+                    GeometryReader { geo in
+                        let x = geo.size.width * (1 - (t.truncatingRemainder(dividingBy: 1.6) / 1.6))
+                        Circle()
+                            .fill(StatsStyle.critical)
+                            .frame(width: 4, height: 4)
+                            .shadow(color: StatsStyle.critical, radius: 4)
+                            .position(x: max(x, geo.size.width * left / 100), y: 2)
+                            .opacity(x > geo.size.width * left / 100 ? 0.9 : 0)
+                    }
+                    .frame(height: 4)
+                }
+            }
             if let resets = window.resetsAt, resets > now {
                 Text("resets \(Self.resetText(resets, now: now))")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.gray)
+                    .foregroundStyle(level == .critical ? .white.opacity(0.75) : .gray)
                     .monospacedDigit()
             }
         }
+    }
+
+    /// Two quick pulses, then rest (like a heartbeat), period 1.2 s. Returns 0...1.
+    static func heartbeat(_ t: Double) -> Double {
+        let p = t.truncatingRemainder(dividingBy: 1.2) / 1.2
+        func bump(_ c: Double, _ w: Double) -> Double { max(0, 1 - abs(p - c) / w) }
+        return max(bump(0.08, 0.08), 0.7 * bump(0.28, 0.08))
     }
 
     private func color(_ left: Double) -> Color {
@@ -209,6 +280,29 @@ private struct LimitRow: View {
         }
         f.dateFormat = "EEE HH:mm"
         return f.string(from: date)
+    }
+}
+
+/// The card's edge breathing red while a limit is almost used up.
+private struct CriticalCardGlow: View {
+    var fixedTime: Double?
+
+    var body: some View {
+        if let fixedTime {
+            glow(fixedTime)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                glow(ctx.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+
+    private func glow(_ t: Double) -> some View {
+        let beat = LimitRow.heartbeat(t)
+        return RoundedRectangle(cornerRadius: StatsStyle.cardRadius, style: .continuous)
+            .strokeBorder(StatsStyle.critical.opacity(0.25 + 0.6 * beat), lineWidth: 1.5)
+            .shadow(color: StatsStyle.critical.opacity(0.5 * beat), radius: 8)
+            .allowsHitTesting(false)
     }
 }
 
