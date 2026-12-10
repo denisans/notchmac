@@ -328,6 +328,12 @@ struct ClaudeTokensCard: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.gray)
                         .lineLimit(1)
+                    // Short explanation on a small icon, instead of a tooltip over the whole card
+                    // (that one popped up on every hover and covered the next card).
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.gray.opacity(0.7))
+                        .help("Input + output tokens from Claude Code on this Mac. Cache reads not counted.")
                 }
 
                 Text(usage.currentModel.isEmpty ? "Current model" : usage.currentModel)
@@ -354,7 +360,6 @@ struct ClaudeTokensCard: View {
                 }
             }
         }
-        .help("Input + output tokens of Claude Code replies on this Mac (cache reads not counted). Chats in the Claude app aren't stored locally.")
     }
 
     private func stat(_ value: Int, _ label: String) -> some View {
