@@ -38,6 +38,7 @@
 		<string>/.claude/</string>
 		<string>/Library/Application Support/Claude/claude-code-sessions/</string>
 		<string>/Library/Application Support/Claude/IndexedDB/</string>
+		<string>/Library/Application Support/Claude/Local Storage/</string>
 	</array>
 	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
 	<array>

@@ -105,7 +105,7 @@ struct ClaudeLimitsCard: View {
                         Text(ClaudeLimitsCard.ago(updated))
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.gray)
-                            .help("Last reported by a Claude Code session")
+                            .help("When these numbers were last measured")
                     }
                 }
 
@@ -255,6 +255,14 @@ struct LimitRow: View {
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(level == .critical ? .white.opacity(0.75) : .gray)
                     .monospacedDigit()
+            }
+            // Older numbers say so: Claude Code only learns its limits when it replies,
+            // so use in the Claude app since then isn't counted yet.
+            if let asOf = window.asOf, now.timeIntervalSince(asOf) > 15 * 60 {
+                Text("as of \(ClaudeLimitsCard.ago(asOf)) · \(window.source)")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(StatsStyle.warning.opacity(0.85))
+                    .help("Claude Code reports limits only when it replies. Use a Claude Code session to update this.")
             }
         }
     }

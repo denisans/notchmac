@@ -530,6 +530,10 @@ struct ClaudeRateWindow: Equatable {
     var label: String
     var usedPercent: Double
     var resetsAt: Date?
+    /// When these numbers were measured (not when the file was last touched).
+    var asOf: Date?
+    /// Where they came from: "Claude Code" or "Claude app".
+    var source = "Claude Code"
 
     /// A window whose reset time has passed starts again from zero.
     func remainingPercent(at now: Date = Date()) -> Double {
@@ -596,6 +600,14 @@ final class ClaudeUsageManager: ObservableObject {
         Task.detached(priority: .utility) {
             let connected = Self.statusLineIsOurs()
             var next = Self.readLimits()
+            // The Claude app keeps its own latest 5-hour reading; prefer it when it's newer
+            // (the status line only knows what Claude Code saw at its last reply).
+            if let app = ClaudeChatReader.appFiveHour(),
+               next.fiveHour == nil
+                || (app.asOf ?? .distantPast) > (next.fiveHour?.asOf ?? .distantPast) {
+                next.fiveHour = app
+            }
+            next.limitsUpdated = ([next.fiveHour, next.week].compactMap { $0?.asOf }).max() ?? next.limitsUpdated
             let tokens = Self.scanTokens()
             next.currentModel = tokens.currentModel
             next.modelTokens5h = tokens.model5h
@@ -680,7 +692,16 @@ final class ClaudeUsageManager: ObservableObject {
         var result = ClaudeUsage()
         guard let data = try? Data(contentsOf: dumpURL),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return result }
-        result.limitsUpdated = (try? FileManager.default.attributesOfItem(atPath: dumpURL.path))?[.modificationDate] as? Date
+        let fileTime = (try? FileManager.default.attributesOfItem(atPath: dumpURL.path))?[.modificationDate] as? Date
+        // With refreshInterval Claude Code re-runs the script every minute with the limits from its
+        // last reply, so the file's time says nothing about how old the numbers are.
+        // The transcript is written at each reply: its time is when the numbers were reported.
+        var measured = fileTime
+        if let t = obj["transcript_path"] as? String,
+           let tt = (try? FileManager.default.attributesOfItem(atPath: t))?[.modificationDate] as? Date {
+            measured = min(tt, fileTime ?? tt)
+        }
+        result.limitsUpdated = measured
         guard let limits = obj["rate_limits"] as? [String: Any] else { return result }
 
         func date(_ v: Any?) -> Date? {
@@ -711,7 +732,7 @@ final class ClaudeUsageManager: ObservableObject {
             guard let w = value as? [String: Any],
                   let used = (w["used_percentage"] as? NSNumber)?.doubleValue ?? (w["utilization"] as? NSNumber)?.doubleValue
             else { continue }
-            let window = ClaudeRateWindow(label: label(key), usedPercent: used, resetsAt: date(w["resets_at"]))
+            let window = ClaudeRateWindow(label: label(key), usedPercent: used, resetsAt: date(w["resets_at"]), asOf: measured)
             switch key {
             case "five_hour": result.fiveHour = window
             case "seven_day": result.week = window
@@ -838,6 +859,102 @@ enum ClaudeChatReader {
     static var dbDir: URL {
         URL(fileURLWithPath: ClaudeActivityManager.realHome)
             .appendingPathComponent("Library/Application Support/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb")
+    }
+
+    static var localStorageDir: URL {
+        URL(fileURLWithPath: ClaudeActivityManager.realHome)
+            .appendingPathComponent("Library/Application Support/Claude/Local Storage/leveldb")
+    }
+
+    /// The Claude app's own latest 5-hour reading. It keeps it in its local storage under a
+    /// per-organization key, as JSON {"resetsAt", "utilization" (0...1), "observedAt", ...}.
+    static func appFiveHour() -> ClaudeRateWindow? {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: localStorageDir, includingPropertiesForKeys: nil) else { return nil }
+        var best: (observed: Double, used: Double, resets: Double)?
+        func consider(_ value: [UInt8]) {
+            guard value.first == 1, value.count < 4096 else { return }
+            let body = value.dropFirst()
+            guard body.first == UInt8(ascii: "{"),
+                  let obj = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any],
+                  let u = (obj["utilization"] as? NSNumber)?.doubleValue,
+                  let r = (obj["resetsAt"] as? NSNumber)?.doubleValue,
+                  let o = (obj["observedAt"] as? NSNumber)?.doubleValue else { return }
+            let observed = o > 10_000_000_000 ? o / 1000 : o
+            if observed > (best?.observed ?? 0) { best = (observed, u, r) }
+        }
+        let needle = Array(".ochre_heron_tide.".utf8)
+        for url in files {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            let bytes = [UInt8](data)
+            switch url.pathExtension {
+            case "ldb": for (k, v) in tableEntries(bytes) where find(needle, in: k) != nil { consider(v) }
+            case "log": for (k, v) in batchEntries(bytes) where find(needle, in: k) != nil { consider(v) }
+            default: break
+            }
+        }
+        guard let best else { return nil }
+        let resets = best.resets > 10_000_000_000 ? best.resets / 1000 : best.resets
+        return ClaudeRateWindow(label: "5-hour", usedPercent: best.used <= 1 ? best.used * 100 : best.used,
+                                resetsAt: Date(timeIntervalSince1970: resets),
+                                asOf: Date(timeIntervalSince1970: best.observed), source: "Claude app")
+    }
+
+    /// Key/value pairs of a LevelDB table file (.ldb): footer → index block → data blocks.
+    private static func tableEntries(_ f: [UInt8]) -> [([UInt8], [UInt8])] {
+        guard f.count >= 48 else { return [] }
+        var i = f.count - 48
+        guard varint(f, &i) != nil, varint(f, &i) != nil,
+              let io = varint(f, &i), let isz = varint(f, &i),
+              let index = tableBlock(f, Int(io), Int(isz)) else { return [] }
+        var out: [([UInt8], [UInt8])] = []
+        for (_, handle) in blockEntries(index) {
+            var j = 0
+            guard let bo = varint(handle, &j), let bs = varint(handle, &j),
+                  let blk = tableBlock(f, Int(bo), Int(bs)) else { continue }
+            for (k, v) in blockEntries(blk) where k.count >= 8 { out.append((Array(k.dropLast(8)), v)) }
+        }
+        return out
+    }
+
+    private static func tableBlock(_ f: [UInt8], _ off: Int, _ size: Int) -> [UInt8]? {
+        guard off >= 0, size >= 0, off + size < f.count else { return nil }
+        let raw = Array(f[off..<(off + size)])
+        return f[off + size] == 1 ? snappy(raw) : raw
+    }
+
+    private static func blockEntries(_ b: [UInt8]) -> [([UInt8], [UInt8])] {
+        guard b.count >= 4 else { return [] }
+        let n = Int(b[b.count - 4]) | Int(b[b.count - 3]) << 8 | Int(b[b.count - 2]) << 16 | Int(b[b.count - 1]) << 24
+        let end = b.count - 4 - 4 * n
+        guard end >= 0 else { return [] }
+        var out: [([UInt8], [UInt8])] = []
+        var i = 0, key: [UInt8] = []
+        while i < end {
+            guard let sh = varint(b, &i), let ns = varint(b, &i), let vl = varint(b, &i),
+                  Int(sh) <= key.count, i + Int(ns) + Int(vl) <= end else { break }
+            key = Array(key[0..<Int(sh)]) + b[i..<(i + Int(ns))]; i += Int(ns)
+            out.append((key, Array(b[i..<(i + Int(vl))]))); i += Int(vl)
+        }
+        return out
+    }
+
+    /// Puts of the write batches in a LevelDB log (.log): seq (8) | count (4) | (tag | key | value)*.
+    private static func batchEntries(_ d: [UInt8]) -> [([UInt8], [UInt8])] {
+        var out: [([UInt8], [UInt8])] = []
+        for r in records(d) where r.count > 12 {
+            var i = 12
+            while i < r.count {
+                let tag = r[i]; i += 1
+                guard let kl = varint(r, &i), i + Int(kl) <= r.count else { break }
+                let key = Array(r[i..<(i + Int(kl))]); i += Int(kl)
+                if tag == 1 {
+                    guard let vl = varint(r, &i), i + Int(vl) <= r.count else { break }
+                    out.append((key, Array(r[i..<(i + Int(vl))]))); i += Int(vl)
+                } else if tag != 0 { break }
+            }
+        }
+        return out
     }
 
     static func latest() -> ClaudeChat? {
