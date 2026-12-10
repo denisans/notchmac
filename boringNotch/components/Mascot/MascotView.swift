@@ -717,7 +717,8 @@ final class MascotLogoAnimator: ObservableObject {
     private var dockWasAnimated = false
 
     private init() {
-        render()
+        // Created while the App struct initialises, before NSApp exists: draw the first frame on the next run loop turn.
+        DispatchQueue.main.async { [weak self] in self?.render() }
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.render() }
         }
@@ -740,16 +741,17 @@ final class MascotLogoAnimator: ObservableObject {
         }
 
         // The Dock icon only shows while Settings (or another window) makes the app a regular app.
-        if NSApp.activationPolicy() == .regular {
+        guard let app = NSApp else { return }
+        if app.activationPolicy() == .regular {
             let r = ImageRenderer(content: MascotLogoTile(mood: mood, time: t))
             r.scale = 256.0 / 1024.0
             r.isOpaque = false
             if let cg = r.cgImage {
-                NSApp.applicationIconImage = NSImage(cgImage: cg, size: NSSize(width: 256, height: 256))
+                app.applicationIconImage = NSImage(cgImage: cg, size: NSSize(width: 256, height: 256))
                 dockWasAnimated = true
             }
         } else if dockWasAnimated {
-            NSApp.applicationIconImage = nil
+            app.applicationIconImage = nil
             dockWasAnimated = false
         }
     }
