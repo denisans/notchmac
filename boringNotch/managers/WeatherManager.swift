@@ -7,6 +7,8 @@
 //
 //  Location comes from Location Services (the user is asked once). Coordinates are rounded
 //  to two decimals (about 1 km) before being sent to Open-Meteo (free, no account, no key).
+//  Without Location Services (denied, or no answer), the city typed in Settings is used, or else
+//  the city of the Mac's time zone, looked up with Open-Meteo's geocoding.
 //  Refreshes every 30 minutes; nothing is stored.
 //
 
@@ -36,6 +38,7 @@ final class WeatherManager: NSObject, ObservableObject {
     private var timer: Timer?
     private var lastFetch: Date?
     private var fetching = false
+    private var fallbackTask: Task<Void, Never>?
 
     private override init() {
         super.init()
@@ -59,13 +62,63 @@ final class WeatherManager: NSObject, ObservableObject {
             current = nil
             return
         }
+        // A city typed in Settings always wins.
+        if !Defaults[.weatherCity].trimmingCharacters(in: .whitespaces).isEmpty {
+            useFallback()
+            return
+        }
         switch locationManager.authorizationStatus {
         case .notDetermined:
             locationManager.requestWhenInUseAuthorization()
+            scheduleFallback()
         case .authorized, .authorizedAlways:
             locationManager.requestLocation()
+            scheduleFallback()
         default:
-            break  // denied / restricted: no weather
+            useFallback()  // denied / restricted
+        }
+    }
+
+    /// If Location Services hasn't produced anything in 8 s, use the city instead.
+    private func scheduleFallback() {
+        fallbackTask?.cancel()
+        let started = Date()
+        fallbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            if lastFetch == nil || lastFetch! < started { useFallback() }
+        }
+    }
+
+    /// Placeholder for the Settings field: the time zone's city.
+    static var fallbackCityPlaceholder: String {
+        TimeZone.current.identifier.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? "City"
+    }
+
+    /// The city from Settings, or the Mac's time zone city ("Asia/Jakarta" -> "Jakarta").
+    static var fallbackCity: String {
+        let typed = Defaults[.weatherCity].trimmingCharacters(in: .whitespaces)
+        if !typed.isEmpty { return typed }
+        return TimeZone.current.identifier.split(separator: "/").last.map {
+            $0.replacingOccurrences(of: "_", with: " ")
+        } ?? ""
+    }
+
+    private func useFallback() {
+        fallbackTask?.cancel()
+        let city = Self.fallbackCity
+        guard !city.isEmpty else { return }
+        Task { @MainActor in
+            var c = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
+            c.queryItems = [URLQueryItem(name: "name", value: city), URLQueryItem(name: "count", value: "1")]
+            guard let url = c.url,
+                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let first = (json["results"] as? [[String: Any]])?.first,
+                  let lat = (first["latitude"] as? NSNumber)?.doubleValue,
+                  let lon = (first["longitude"] as? NSNumber)?.doubleValue
+            else { return }
+            await fetch(for: CLLocation(latitude: lat, longitude: lon))
         }
     }
 
@@ -113,6 +166,7 @@ extension WeatherManager: CLLocationManagerDelegate {
         Task { @MainActor in
             let status = manager.authorizationStatus
             if status == .authorized || status == .authorizedAlways { manager.requestLocation() }
+            else if status == .denied || status == .restricted { self.useFallback() }
         }
     }
 
@@ -121,7 +175,9 @@ extension WeatherManager: CLLocationManagerDelegate {
         Task { @MainActor in await self.fetch(for: location) }
     }
 
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        Task { @MainActor in self.useFallback() }
+    }
 }
 
 /// "☁ 27°" chip for the open notch's header.

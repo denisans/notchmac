@@ -1192,6 +1192,9 @@ struct Appearance: View {
                     Text("Show weather in the notch (Location Services + Open-Meteo)")
                 }
                 .onChange(of: Defaults[.showWeather]) { WeatherManager.shared.refresh() }
+                if Defaults[.showWeather] {
+                    WeatherCityField()
+                }
                 Defaults.Toggle(key: .showClipboardTab) {
                     Text("Show Clip tab (clipboard history and to-do, stored on this Mac)")
                 }
@@ -1851,5 +1854,23 @@ private struct MascotLevelRow: View {
             Text(progress.progressText).monospacedDigit()
         }
         .help("XP: +2 when Claude finishes a task, +5 per Pomodoro focus round, +3 for a new Claude Run record. Unlocks: bow tie (Lv 3), sunglasses (Lv 5), crown (Lv 10).")
+    }
+}
+
+
+/// City for the weather when Location Services isn't available.
+private struct WeatherCityField: View {
+    @Default(.weatherCity) private var city
+
+    var body: some View {
+        HStack {
+            Text("Weather city")
+            Spacer()
+            TextField(WeatherManager.fallbackCityPlaceholder, text: $city)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 180)
+                .onSubmit { WeatherManager.shared.refresh() }
+        }
+        .help("Used when Location Services is off. Leave empty to use your time zone's city.")
     }
 }

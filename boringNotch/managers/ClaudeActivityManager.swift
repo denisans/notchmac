@@ -201,7 +201,7 @@ final class ClaudeActivityManager: ObservableObject {
     }
 
     /// Real home directory (the sandbox container's `NSHomeDirectory()` is not the user's home).
-    private nonisolated static var realHome: String {
+    nonisolated static var realHome: String {
         if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
             return String(cString: dir)
         }
@@ -563,7 +563,8 @@ final class ClaudeUsageManager: ObservableObject {
     private var timer: Timer?
     private var refreshing = false
 
-    nonisolated static var claudeDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude") }
+    /// The real ~/.claude (in a sandboxed build the home directory APIs return the app container).
+    nonisolated static var claudeDir: URL { URL(fileURLWithPath: ClaudeActivityManager.realHome).appendingPathComponent(".claude") }
     nonisolated static var bridgeDir: URL { claudeDir.appendingPathComponent("notchmac") }
     nonisolated static var scriptURL: URL { bridgeDir.appendingPathComponent("statusline.sh") }
     nonisolated static var dumpURL: URL { bridgeDir.appendingPathComponent("statusline.json") }

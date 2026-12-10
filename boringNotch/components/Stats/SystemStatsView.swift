@@ -125,10 +125,21 @@ struct NetworkStatCard: View {
     }
 
     private func rateRow(icon: String, rate: Double, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .heavy))
-                .foregroundStyle(color)
+        // Above 1 MB/s the arrow starts moving; faster traffic, faster arrow.
+        let busy = rate >= 1_000_000
+        return HStack(spacing: 4) {
+            StatClock(mood: busy ? .charging : .normal) { t in
+                let period = rate >= 10_000_000 ? 0.35 : 0.7
+                let p = t.truncatingRemainder(dividingBy: period) / period
+                let dir: CGFloat = icon == "arrow.down" ? 1 : -1
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .heavy))
+                    .foregroundStyle(color)
+                    .offset(y: busy ? dir * CGFloat(-2.5 + 5 * p) : 0)
+                    .opacity(busy ? 1 - 0.6 * abs(p - 0.5) * 2 + 0.3 : 1)
+                    .frame(height: 11)
+                    .clipped()
+            }
             Text(Self.format(rate))
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(.white)
@@ -175,14 +186,16 @@ struct SystemStatsView: View {
                         title: "CPU",
                         trailing: stats.chipName,
                         value: percentText(stats.cpuUsage),
-                        history: stats.cpuHistory
+                        history: stats.cpuHistory,
+                        mood: Self.loadMood(stats.cpuUsage)
                     )
                     SparklineStatCard(
                         icon: "square.3.layers.3d",
                         title: "GPU",
                         trailing: stats.gpuCoreCount.map { "\($0)-core" } ?? "",
                         value: stats.gpuAvailable ? percentText(stats.gpuUsage) : "–",
-                        history: stats.gpuHistory
+                        history: stats.gpuHistory,
+                        mood: stats.gpuAvailable ? Self.loadMood(stats.gpuUsage) : .normal
                     )
                 }
                 HStack(spacing: StatsStyle.cardSpacing) {
@@ -191,7 +204,8 @@ struct SystemStatsView: View {
                         title: "RAM",
                         trailing: "of \(gibText(stats.memoryTotalBytes))",
                         value: gibText(stats.memoryUsedBytes),
-                        fraction: fraction(stats.memoryUsedBytes, of: stats.memoryTotalBytes)
+                        fraction: fraction(stats.memoryUsedBytes, of: stats.memoryTotalBytes),
+                        mood: Self.memoryMood(fraction(stats.memoryUsedBytes, of: stats.memoryTotalBytes))
                     )
                     BarStatCard(
                         icon: "internaldrive",
@@ -199,7 +213,8 @@ struct SystemStatsView: View {
                         trailing: "of \(gbText(stats.storage.totalBytes))",
                         value: gbText(stats.storage.freeBytes),
                         valueSuffix: "free",
-                        fraction: stats.storage.usedFraction
+                        fraction: stats.storage.usedFraction,
+                        mood: Self.diskMood(free: stats.storage.freeBytes, total: stats.storage.totalBytes)
                     )
                 }
             }
@@ -210,6 +225,27 @@ struct SystemStatsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { stats.start() }
         .onDisappear { stats.stop() }
+    }
+
+    // MARK: Moods
+
+    /// CPU / GPU: busy from 70 %, maxed out from 90 %.
+    static func loadMood(_ usage: Double) -> StatMood {
+        usage >= 0.9 ? .critical : usage >= 0.7 ? .warning : .normal
+    }
+
+    /// macOS keeps memory full on purpose, so only warn near the top.
+    static func memoryMood(_ used: Double) -> StatMood {
+        used >= 0.95 ? .critical : used >= 0.88 ? .warning : .normal
+    }
+
+    /// Disk: low under 15 % (or 30 GB) free, critical under 5 % (or 10 GB).
+    static func diskMood(free: UInt64, total: UInt64) -> StatMood {
+        guard total > 0 else { return .normal }
+        let f = Double(free) / Double(total)
+        if f < 0.05 || free < 10_000_000_000 { return .critical }
+        if f < 0.15 || free < 30_000_000_000 { return .warning }
+        return .normal
     }
 
     // MARK: Formatting
@@ -259,23 +295,39 @@ struct CardHeader: View {
     let title: String
     var trailing: String = ""
     var trailingIcon: String?
+    /// Animates the leading icon (bolt pulses while charging, blinks when critical).
+    var iconMood: StatMood = .normal
+    /// Animates the trailing icon + text (thermal warnings).
+    var trailingMood: StatMood = .normal
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .semibold))
+            StatClock(mood: iconMood) { t in
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(iconMood == .normal ? Color.gray : iconMood.color)
+                    .opacity(iconMood == .normal ? 1 : 0.45 + 0.55 * StatsAnimation.breath(t, period: iconMood == .critical ? 0.9 : 1.6))
+                    .scaleEffect(iconMood == .charging ? 1 + 0.15 * StatsAnimation.breath(t, period: 1.6) : 1)
+            }
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.9)
             Spacer(minLength: 4)
-            if let trailingIcon {
-                Image(systemName: trailingIcon)
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            if !trailing.isEmpty {
-                Text(trailing)
-                    .font(.system(size: 10, weight: .medium))
-                    .minimumScaleFactor(0.8)
+            StatClock(mood: trailingMood) { t in
+                HStack(spacing: 5) {
+                    if let trailingIcon {
+                        Image(systemName: trailingIcon)
+                            .font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(trailingMood == .normal ? 0 : 8 * sin(t * 2 * .pi / 0.5)))
+                    }
+                    if !trailing.isEmpty {
+                        Text(trailing)
+                            .font(.system(size: 10, weight: trailingMood == .normal ? .medium : .bold))
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .foregroundStyle(trailingMood == .normal ? Color.gray : trailingMood.color)
+                .opacity(trailingMood == .critical ? 0.5 + 0.5 * StatsAnimation.breath(t, period: 0.9) : 1)
             }
         }
         .foregroundStyle(.gray)
@@ -291,14 +343,35 @@ private struct BatteryStatsCard: View {
 
     private var battery: BatteryDetails { stats.battery }
 
+    /// Low below 40 %, very low below 20 % (on battery); a green glow from 80 % while charging.
+    private var mood: StatMood {
+        let plugged = battery.isCharging || battery.isPluggedIn
+        if plugged {
+            if level >= 99.5 { return .full }
+            if level >= 80 { return battery.isCharging ? .almostFull : .full }
+            return battery.isCharging ? .charging : .normal
+        }
+        if level <= 20 { return .critical }
+        if level <= 40 { return .warning }
+        return .normal
+    }
+
     private var statusText: String {
+        switch mood {
+        case .full: return battery.isCharging ? "almost full" : "full"
+        case .almostFull: return "almost full"
+        case .critical: return "very low"
+        case .warning: return "low"
+        default: break
+        }
         if battery.isCharging { return "charging" }
         if battery.isPluggedIn { return "plugged in" }
         return "on battery"
     }
 
     private var statusColor: Color {
-        battery.isCharging || battery.isPluggedIn ? StatsStyle.accent : .gray
+        if mood == .critical || mood == .warning { return mood.color }
+        return battery.isCharging || battery.isPluggedIn ? StatsStyle.accent : .gray
     }
 
     private var gaugeColor: Color {
@@ -312,10 +385,12 @@ private struct BatteryStatsCard: View {
         StatsCard {
             VStack(alignment: .leading, spacing: 0) {
                 CardHeader(
-                    icon: battery.isCharging ? "bolt.fill" : "battery.100percent",
+                    icon: battery.isCharging ? "bolt.fill" : mood == .critical || mood == .warning ? "battery.25percent" : "battery.100percent",
                     title: "BATTERY",
                     trailing: stats.thermal.rawValue,
-                    trailingIcon: "thermometer.medium"
+                    trailingIcon: "thermometer.medium",
+                    iconMood: battery.isCharging ? .charging : mood,
+                    trailingMood: thermalMood
                 )
 
                 HStack(alignment: .lastTextBaseline, spacing: 6) {
@@ -323,14 +398,22 @@ private struct BatteryStatsCard: View {
                         .font(.system(size: 30, weight: .bold))
                         .monospacedDigit()
                         .contentTransition(.numericText())
+                        .moodValue(mood)
                     Text(statusText)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(statusColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .overlay(alignment: .topTrailing) {
+                            if mood == .almostFull || mood == .full {
+                                Sparkles().offset(x: 12, y: -12).allowsHitTesting(false)
+                            }
+                        }
                 }
                 .foregroundStyle(.white)
                 .padding(.top, 2)
 
-                GaugeBar(fraction: level / 100, color: gaugeColor, height: 6)
+                MoodGauge(fraction: level / 100, mood: mood, height: 6)
                     .padding(.top, 3)
 
                 Spacer(minLength: 4)
@@ -346,6 +429,15 @@ private struct BatteryStatsCard: View {
                     }
                 }
             }
+        }
+        .moodEdge(mood)
+    }
+
+    private var thermalMood: StatMood {
+        switch stats.thermal {
+        case .critical: return .critical
+        case .hot: return .warning
+        default: return .normal
         }
     }
 
@@ -382,25 +474,28 @@ private struct SparklineStatCard: View {
     let trailing: String
     let value: String
     let history: [Double]
+    var mood: StatMood = .normal
 
     var body: some View {
         StatsCard {
             VStack(alignment: .leading, spacing: 0) {
-                CardHeader(icon: icon, title: title, trailing: trailing)
+                CardHeader(icon: icon, title: title, trailing: trailing, iconMood: mood)
                 Spacer(minLength: 2)
                 HStack(alignment: .bottom, spacing: 8) {
                     Text(value)
                         .font(.system(size: 22, weight: .bold))
-                        .foregroundStyle(.white)
                         .monospacedDigit()
                         .contentTransition(.numericText())
                         .lineLimit(1)
                         .fixedSize()
-                    Sparkline(values: history)
+                        .moodValue(mood)
+                    Sparkline(values: history, color: mood.color)
                         .frame(height: 22)
+                        .modifier(SparkGlow(mood: mood))
                 }
             }
         }
+        .moodEdge(mood)
     }
 }
 
@@ -414,19 +509,21 @@ private struct BarStatCard: View {
     /// Small word after the value ("free"); replaces the percentage to save width.
     var valueSuffix: String? = nil
     let fraction: Double
+    var mood: StatMood = .normal
 
     var body: some View {
         StatsCard {
             VStack(alignment: .leading, spacing: 0) {
-                CardHeader(icon: icon, title: title, trailing: trailing)
+                CardHeader(icon: icon, title: title, trailing: trailing, iconMood: mood)
                 Spacer(minLength: 2)
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
                     Text(value)
                         .font(.system(size: 22, weight: .bold))
-                        .foregroundStyle(.white)
                         .monospacedDigit()
                         .lineLimit(1)
                         .fixedSize()
+                        .moodValue(mood)
+                        .padding(.trailing, mood == .critical ? 3 : 0)
                     if let valueSuffix {
                         Text(valueSuffix)
                             .font(.system(size: 11, weight: .medium))
@@ -440,11 +537,158 @@ private struct BarStatCard: View {
                             .monospacedDigit()
                     }
                 }
-                GaugeBar(fraction: fraction, color: StatsStyle.accent, height: 5)
+                MoodGauge(fraction: fraction, mood: mood, height: 5)
                     .padding(.top, 3)
             }
         }
+        .moodEdge(mood)
     }
+}
+
+// MARK: - Alert animations (notchmac)
+
+/// How a stat should move: still when normal, breathing amber when getting close to a limit,
+/// a red heartbeat when it's at the limit, flowing light while charging, a green glow near full.
+enum StatMood: Equatable {
+    case normal, warning, critical, charging, almostFull, full
+
+    var color: Color {
+        switch self {
+        case .normal, .charging, .almostFull, .full: return StatsStyle.accent
+        case .warning: return StatsStyle.warning
+        case .critical: return StatsStyle.critical
+        }
+    }
+}
+
+enum StatsAnimation {
+    /// Fixed time for previews / tests (`nil` = live clock).
+    nonisolated(unsafe) static var fixedTime: Double?
+
+    /// Two quick pulses then rest, period 1.2 s. 0...1.
+    static func heartbeat(_ t: Double) -> Double {
+        let p = t.truncatingRemainder(dividingBy: 1.2) / 1.2
+        func bump(_ c: Double, _ w: Double) -> Double { max(0, 1 - abs(p - c) / w) }
+        return max(bump(0.08, 0.08), 0.7 * bump(0.28, 0.08))
+    }
+
+    /// Slow sine, 0...1.
+    static func breath(_ t: Double, period: Double = 2.4) -> Double { 0.5 + 0.5 * sin(t * 2 * .pi / period) }
+}
+
+/// Runs `content` with an animation clock only while the mood needs one.
+struct StatClock<Content: View>: View {
+    let mood: StatMood
+    @ViewBuilder let content: (Double) -> Content
+
+    var body: some View {
+        if let fixed = StatsAnimation.fixedTime {
+            content(fixed)
+        } else if mood == .normal {
+            content(0)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                content(ctx.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+}
+
+/// A gauge bar that moves with its mood.
+struct MoodGauge: View {
+    let fraction: Double
+    let mood: StatMood
+    var height: CGFloat = 5
+
+    var body: some View {
+        StatClock(mood: mood) { t in
+            let beat = StatsAnimation.heartbeat(t)
+            let breath = StatsAnimation.breath(t)
+            let f = min(max(fraction, 0), 1)
+            ZStack(alignment: .leading) {
+                GaugeBar(fraction: f, color: mood.color, height: height)
+                    .opacity(mood == .critical ? 0.55 + 0.45 * StatsAnimation.breath(t, period: 1.0)
+                             : mood == .warning ? 0.72 + 0.28 * breath : 1)
+                    .shadow(color: glowColor(beat: beat, breath: breath), radius: mood == .critical ? 6 : 4)
+
+                GeometryReader { geo in
+                    let filled = max(height, geo.size.width * f)
+                    switch mood {
+                    case .charging, .almostFull:
+                        // A band of light flowing into the bar.
+                        let period = mood == .almostFull ? 1.4 : 2.0
+                        let p = t.truncatingRemainder(dividingBy: period) / period
+                        LinearGradient(colors: [.clear, .white.opacity(0.75), .clear],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: max(14, filled * 0.35))
+                            .offset(x: -filled * 0.35 + (filled * 1.35) * p)
+                            .frame(width: filled, alignment: .leading)
+                            .clipShape(Capsule())
+                    case .critical:
+                        // A spark running down the empty track toward what's left.
+                        let x = geo.size.width * (1 - t.truncatingRemainder(dividingBy: 1.6) / 1.6)
+                        Circle()
+                            .fill(StatsStyle.critical)
+                            .frame(width: height, height: height)
+                            .shadow(color: StatsStyle.critical, radius: 4)
+                            .position(x: max(x, filled), y: height / 2)
+                            .opacity(x > filled ? 0.9 : 0)
+                    default:
+                        EmptyView()
+                    }
+                }
+                .frame(height: height)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func glowColor(beat: Double, breath: Double) -> Color {
+        switch mood {
+        case .critical: return StatsStyle.critical.opacity(0.9 * beat)
+        case .warning: return StatsStyle.warning.opacity(0.35 * breath)
+        case .almostFull, .full: return StatsStyle.accent.opacity(0.25 + 0.45 * breath)
+        default: return .clear
+        }
+    }
+}
+
+/// Big number that beats (critical), breathes (warning) or stays still.
+struct MoodValue: ViewModifier {
+    let mood: StatMood
+
+    func body(content: Content) -> some View {
+        StatClock(mood: mood == .critical || mood == .warning ? mood : .normal) { t in
+            let beat = StatsAnimation.heartbeat(t)
+            content
+                .foregroundStyle(mood == .critical ? StatsStyle.critical : mood == .warning ? StatsStyle.warning : .white)
+                .scaleEffect(mood == .critical ? 1 + 0.08 * beat : 1, anchor: .bottomLeading)
+                .shadow(color: mood == .critical ? StatsStyle.critical.opacity(0.7 * beat) : .clear, radius: 6)
+        }
+    }
+}
+
+/// Card edge: red heartbeat when critical, soft green when nearly full.
+struct MoodCardEdge: View {
+    let mood: StatMood
+
+    var body: some View {
+        if mood == .critical || mood == .almostFull || mood == .full {
+            StatClock(mood: mood) { t in
+                let strength = mood == .critical ? StatsAnimation.heartbeat(t) : StatsAnimation.breath(t, period: 3)
+                let color = mood == .critical ? StatsStyle.critical : StatsStyle.accent
+                RoundedRectangle(cornerRadius: StatsStyle.cardRadius, style: .continuous)
+                    .strokeBorder(color.opacity((mood == .critical ? 0.25 : 0.15) + 0.55 * strength), lineWidth: 1.5)
+                    .shadow(color: color.opacity(0.45 * strength), radius: 8)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+extension View {
+    func moodValue(_ mood: StatMood) -> some View { modifier(MoodValue(mood: mood)) }
+    func moodEdge(_ mood: StatMood) -> some View { overlay { MoodCardEdge(mood: mood) } }
 }
 
 // MARK: - Primitives
@@ -468,8 +712,41 @@ struct GaugeBar: View {
     }
 }
 
+/// The sparkline glows with the card's warning / critical heartbeat.
+private struct SparkGlow: ViewModifier {
+    let mood: StatMood
+    func body(content: Content) -> some View {
+        StatClock(mood: mood == .warning || mood == .critical ? mood : .normal) { t in
+            content.shadow(color: mood == .critical ? StatsStyle.critical.opacity(0.8 * StatsAnimation.heartbeat(t))
+                           : mood == .warning ? StatsStyle.warning.opacity(0.5 * StatsAnimation.breath(t)) : .clear,
+                           radius: 4)
+        }
+    }
+}
+
+/// Little twinkles next to an almost-full battery.
+private struct Sparkles: View {
+    var body: some View {
+        StatClock(mood: .almostFull) { t in
+            ZStack {
+                ForEach(0..<3, id: \.self) { i in
+                    let phase = (t / 1.5 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
+                    Image(systemName: "sparkle")
+                        .font(.system(size: [9, 6, 7][i], weight: .bold))
+                        .foregroundStyle(StatsStyle.accent)
+                        .opacity(sin(phase * .pi))
+                        .scaleEffect(0.6 + 0.6 * sin(phase * .pi))
+                        .offset(x: [0, 9, 4][i], y: [-4, -10, 3][i])
+                }
+            }
+            .frame(width: 16, height: 14)
+        }
+    }
+}
+
 private struct Sparkline: View {
     let values: [Double]
+    var color: Color = StatsStyle.accent
 
     var body: some View {
         GeometryReader { geo in
@@ -485,7 +762,7 @@ private struct Sparkline: View {
                     }
                     .fill(
                         LinearGradient(
-                            colors: [StatsStyle.accent.opacity(0.22), StatsStyle.accent.opacity(0)],
+                            colors: [color.opacity(0.22), color.opacity(0)],
                             startPoint: .top, endPoint: .bottom)
                     )
 
@@ -494,11 +771,11 @@ private struct Sparkline: View {
                         points.dropFirst().forEach { path.addLine(to: $0) }
                     }
                     .stroke(
-                        StatsStyle.accent,
+                        color,
                         style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                 } else {
                     Capsule()
-                        .fill(StatsStyle.accent.opacity(0.5))
+                        .fill(color.opacity(0.5))
                         .frame(height: 1.5)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }

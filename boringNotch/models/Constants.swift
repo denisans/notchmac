@@ -172,6 +172,8 @@ extension Defaults.Keys {
 
     // MARK: Weather
     static let showWeather = Key<Bool>("showWeather", default: true)
+    /// notchmac: city for the weather when Location Services isn't available ("" = the time zone's city).
+    static let weatherCity = Key<String>("weatherCity", default: "")
 
     // MARK: Clipboard & to-do
     static let showClipboardTab = Key<Bool>("showClipboardTab", default: true)
