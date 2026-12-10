@@ -518,3 +518,293 @@ final class ClaudeActivityManager: ObservableObject {
         return version.isEmpty ? family.capitalized : "\(family.capitalized) \(version)"
     }
 }
+
+// MARK: - Plan limits and token usage (notchmac)
+
+/// One rate-limit window as Claude Code reports it to status line scripts.
+struct ClaudeRateWindow: Equatable {
+    var label: String
+    var usedPercent: Double
+    var resetsAt: Date?
+
+    /// A window whose reset time has passed starts again from zero.
+    func remainingPercent(at now: Date = Date()) -> Double {
+        if let resetsAt, resetsAt <= now { return 100 }
+        return max(0, min(100, 100 - usedPercent))
+    }
+}
+
+struct ClaudeUsage: Equatable {
+    var fiveHour: ClaudeRateWindow?
+    var week: ClaudeRateWindow?
+    /// Model-specific weekly windows (e.g. Opus), when Claude Code reports them.
+    var otherWindows: [ClaudeRateWindow] = []
+    var limitsUpdated: Date?
+
+    var currentModel = ""
+    var modelTokens5h = 0
+    var modelTokensWeek = 0
+    var allTokens5h = 0
+    var allTokensWeek = 0
+    var tokensScanned = false
+}
+
+/// Plan limits come from Claude Code's status line input (`rate_limits`, the same numbers as `/usage`),
+/// which notchmac's status line script copies to ~/.claude/notchmac/statusline.json.
+/// Token counts are added up from the transcripts in ~/.claude/projects. No credentials are read.
+@MainActor
+final class ClaudeUsageManager: ObservableObject {
+    static let shared = ClaudeUsageManager()
+
+    @Published private(set) var usage = ClaudeUsage()
+    @Published private(set) var isConnected = false
+    @Published private(set) var connectError: String?
+
+    private var timer: Timer?
+    private var refreshing = false
+
+    nonisolated static var claudeDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude") }
+    nonisolated static var bridgeDir: URL { claudeDir.appendingPathComponent("notchmac") }
+    nonisolated static var scriptURL: URL { bridgeDir.appendingPathComponent("statusline.sh") }
+    nonisolated static var dumpURL: URL { bridgeDir.appendingPathComponent("statusline.json") }
+    nonisolated static var settingsURL: URL { claudeDir.appendingPathComponent("settings.json") }
+    static let scriptCommand = "~/.claude/notchmac/statusline.sh"
+
+    func start() {
+        guard timer == nil else { return }
+        refresh()
+        let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func refresh() {
+        guard !refreshing else { return }
+        refreshing = true
+        Task.detached(priority: .utility) {
+            let connected = Self.statusLineIsOurs()
+            var next = Self.readLimits()
+            let tokens = Self.scanTokens()
+            next.currentModel = tokens.currentModel
+            next.modelTokens5h = tokens.model5h
+            next.modelTokensWeek = tokens.modelWeek
+            next.allTokens5h = tokens.all5h
+            next.allTokensWeek = tokens.allWeek
+            next.tokensScanned = true
+            await MainActor.run {
+                self.isConnected = connected
+                if self.usage != next { self.usage = next }
+                self.refreshing = false
+            }
+        }
+    }
+
+    // MARK: Status line bridge
+
+    /// The script Claude Code runs as its status line: it saves the JSON input for notchmac
+    /// and prints a short line (model, 5-hour and weekly usage) in the terminal.
+    nonisolated static let scriptBody = """
+    #!/bin/sh
+    # notchmac status line: saves Claude Code's status line input (model, context, rate_limits)
+    # so the notch can show plan limits, then prints a short status line.
+    dir="$HOME/.claude/notchmac"
+    mkdir -p "$dir"
+    tmp="$dir/statusline.json.$$"
+    cat > "$tmp" && mv -f "$tmp" "$dir/statusline.json"
+    f="$dir/statusline.json"
+    get() { /usr/bin/plutil -extract "$1" raw -o - "$f" 2>/dev/null; }
+    out=$(get model.display_name)
+    h=$(get rate_limits.five_hour.used_percentage)
+    w=$(get rate_limits.seven_day.used_percentage)
+    [ -n "$h" ] && out="$out · 5h ${h%.*}% used"
+    [ -n "$w" ] && out="$out · week ${w%.*}% used"
+    printf '%s' "$out"
+
+    """
+
+    /// Installs the script and points Claude Code's `statusLine` setting at it.
+    /// Keeps a copy of the previous settings file next to it.
+    func connect() {
+        connectError = nil
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: Self.bridgeDir, withIntermediateDirectories: true)
+            try Self.scriptBody.write(to: Self.scriptURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: Self.scriptURL.path)
+
+            var settings: [String: Any] = [:]
+            if let data = try? Data(contentsOf: Self.settingsURL), !data.isEmpty {
+                guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw NSError(domain: "notchmac", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "~/.claude/settings.json isn't a JSON object"])
+                }
+                settings = obj
+                if let existing = settings["statusLine"] as? [String: Any],
+                   let cmd = existing["command"] as? String, !cmd.contains("notchmac/statusline.sh") {
+                    throw NSError(domain: "notchmac", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                        "You already have a status line (\(cmd)). notchmac left it alone."])
+                }
+                try data.write(to: Self.settingsURL.appendingPathExtension("notchmac-backup"))
+            }
+            settings["statusLine"] = ["type": "command", "command": Self.scriptCommand, "refreshInterval": 60]
+            let out = try JSONSerialization.data(withJSONObject: settings,
+                                                 options: [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys])
+            try out.write(to: Self.settingsURL, options: .atomic)
+        } catch {
+            connectError = error.localizedDescription
+        }
+        refresh()
+    }
+
+    nonisolated private static func statusLineIsOurs() -> Bool {
+        guard let data = try? Data(contentsOf: settingsURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let line = obj["statusLine"] as? [String: Any],
+              let cmd = line["command"] as? String else { return false }
+        return cmd.contains("notchmac/statusline.sh")
+    }
+
+    nonisolated private static func readLimits() -> ClaudeUsage {
+        var result = ClaudeUsage()
+        guard let data = try? Data(contentsOf: dumpURL),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return result }
+        result.limitsUpdated = (try? FileManager.default.attributesOfItem(atPath: dumpURL.path))?[.modificationDate] as? Date
+        guard let limits = obj["rate_limits"] as? [String: Any] else { return result }
+
+        func date(_ v: Any?) -> Date? {
+            if let n = v as? NSNumber {
+                let s = n.doubleValue
+                return Date(timeIntervalSince1970: s > 10_000_000_000 ? s / 1000 : s)
+            }
+            if let s = v as? String {
+                let f = ISO8601DateFormatter()
+                f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let d = f.date(from: s) { return d }
+                f.formatOptions = [.withInternetDateTime]
+                return f.date(from: s)
+            }
+            return nil
+        }
+        func label(_ key: String) -> String {
+            switch key {
+            case "five_hour": return "5-hour"
+            case "seven_day": return "Week"
+            default:
+                let rest = key.replacingOccurrences(of: "seven_day_", with: "")
+                    .replacingOccurrences(of: "_", with: " ").capitalized
+                return key.hasPrefix("seven_day_") ? "Week · \(rest)" : rest
+            }
+        }
+        for (key, value) in limits.sorted(by: { $0.key < $1.key }) {
+            guard let w = value as? [String: Any],
+                  let used = (w["used_percentage"] as? NSNumber)?.doubleValue ?? (w["utilization"] as? NSNumber)?.doubleValue
+            else { continue }
+            let window = ClaudeRateWindow(label: label(key), usedPercent: used, resetsAt: date(w["resets_at"]))
+            switch key {
+            case "five_hour": result.fiveHour = window
+            case "seven_day": result.week = window
+            default: result.otherWindows.append(window)
+            }
+        }
+        return result
+    }
+
+    // MARK: Token counting
+
+    struct TokenTotals {
+        var currentModel = ""
+        var model5h = 0, modelWeek = 0, all5h = 0, allWeek = 0
+    }
+
+    private struct Entry { let time: Date; let model: String; let tokens: Int }
+
+    /// Parsed entries per transcript, reused while the file is unchanged.
+    nonisolated(unsafe) private static var cache: [String: (size: Int, mtime: Date, entries: [Entry])] = [:]
+    private static let cacheLock = NSLock()
+
+    /// Input + cache creation + output tokens of every assistant reply in the last 7 days
+    /// (cache reads are left out: they're cheap re-reads of context that's already there).
+    nonisolated static func scanTokens(now: Date = Date()) -> TokenTotals {
+        let fm = FileManager.default
+        let projects = claudeDir.appendingPathComponent("projects")
+        let weekAgo = now.addingTimeInterval(-7 * 24 * 3600)
+        let fiveAgo = now.addingTimeInterval(-5 * 3600)
+        var all: [Entry] = []
+
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        var seen = Set<String>()
+        if let walker = fm.enumerator(at: projects, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]) {
+            for case let url as URL in walker where url.pathExtension == "jsonl" {
+                guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                      let mtime = v.contentModificationDate, mtime >= weekAgo else { continue }
+                let size = v.fileSize ?? 0
+                seen.insert(url.path)
+                if let hit = cache[url.path], hit.size == size, hit.mtime == mtime {
+                    all.append(contentsOf: hit.entries)
+                    continue
+                }
+                let entries = parseEntries(url)
+                cache[url.path] = (size, mtime, entries)
+                all.append(contentsOf: entries)
+            }
+        }
+        cache = cache.filter { seen.contains($0.key) }
+
+        var totals = TokenTotals()
+        let latest = all.max { $0.time < $1.time }
+        let current = latest?.model ?? ""
+        totals.currentModel = prettyModelName(current)
+        for e in all where e.time >= weekAgo {
+            totals.allWeek += e.tokens
+            if e.time >= fiveAgo { totals.all5h += e.tokens }
+            if e.model == current {
+                totals.modelWeek += e.tokens
+                if e.time >= fiveAgo { totals.model5h += e.tokens }
+            }
+        }
+        return totals
+    }
+
+    nonisolated private static func parseEntries(_ url: URL) -> [Entry] {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var byID: [String: Entry] = [:]
+        var anonymous: [Entry] = []
+        text.enumerateLines { line, _ in
+            guard line.contains("\"usage\""), line.contains("\"assistant\""),
+                  let data = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  obj["type"] as? String == "assistant",
+                  let message = obj["message"] as? [String: Any],
+                  let usage = message["usage"] as? [String: Any],
+                  let model = message["model"] as? String, model.hasPrefix("claude"),
+                  let stamp = obj["timestamp"] as? String, let time = iso.date(from: stamp) else { return }
+            func n(_ k: String) -> Int { (usage[k] as? NSNumber)?.intValue ?? 0 }
+            let entry = Entry(time: time, model: model,
+                              tokens: n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens"))
+            // Streaming writes the same reply several times; keep the last copy of each message.
+            if let id = message["id"] as? String { byID[id] = entry } else { anonymous.append(entry) }
+        }
+        return Array(byID.values) + anonymous
+    }
+
+    /// "claude-opus-5-5" -> "Opus 5.5"
+    nonisolated static func prettyModelName(_ id: String) -> String {
+        var id = id
+        if id.hasPrefix("claude-") { id.removeFirst("claude-".count) }
+        let parts = id.split(separator: "-").map(String.init)
+        guard let family = parts.first else { return "" }
+        let numbers = parts.dropFirst().filter { $0.count <= 2 && Int($0) != nil }
+        let version = numbers.joined(separator: ".")
+        return version.isEmpty ? family.capitalized : "\(family.capitalized) \(version)"
+    }
+}

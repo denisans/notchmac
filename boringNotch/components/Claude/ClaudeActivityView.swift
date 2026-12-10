@@ -10,19 +10,26 @@ import SwiftUI
 
 struct ClaudeActivityView: View {
     @ObservedObject private var activity = ClaudeActivityManager.shared
+    @ObservedObject private var usage = ClaudeUsageManager.shared
 
     var body: some View {
-        Group {
-            if activity.sessions.isEmpty && !activity.appState.isRunning {
-                emptyState
-            } else {
-                // Three slots: the Claude app card (while the app is open) plus the newest Code sessions.
-                let showApp = activity.appState.isRunning
-                let sessions = Array(activity.sessions.prefix(showApp ? 2 : 3))
+        GeometryReader { geo in
+            // Three cards fit; the rest (more sessions) scroll sideways.
+            let cardWidth = max(150, (geo.size.width - 2 * StatsStyle.cardSpacing) / 3)
+            let showApp = activity.appState.isRunning
+            let sessions = Array(activity.sessions.prefix(8))
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: StatsStyle.cardSpacing) {
+                    ClaudeLimitsCard(usage: usage.usage, connected: usage.isConnected, error: usage.connectError) {
+                        usage.connect()
+                    }
+                    .frame(width: cardWidth)
+                    ClaudeTokensCard(usage: usage.usage)
+                        .frame(width: cardWidth)
                     if showApp {
                         ClaudeAppCard(state: activity.appState)
                             .modifier(OpensOnClick(help: "Open the Claude app") { activity.openClaudeApp() })
+                            .frame(width: cardWidth)
                     }
                     ForEach(sessions) { session in
                         ClaudeSessionCard(session: session)
@@ -37,17 +44,24 @@ struct ClaudeActivityView: View {
                                         .stroke(ClaudeSessionCard.needsYouColor.opacity(0.8), lineWidth: 1.5)
                                 }
                             }
+                            .frame(width: cardWidth)
                     }
-                    // Keep card widths stable when fewer than three cards exist.
-                    ForEach(0..<max(0, 3 - sessions.count - (showApp ? 1 : 0)), id: \.self) { _ in
-                        Color.clear.frame(maxWidth: .infinity)
+                    if sessions.isEmpty && !showApp {
+                        emptyState.frame(width: cardWidth)
                     }
                 }
+                .frame(height: geo.size.height)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { activity.start() }
-        .onDisappear { activity.stop() }
+        .onAppear {
+            activity.start()
+            usage.start()
+        }
+        .onDisappear {
+            activity.stop()
+            usage.stop()
+        }
     }
 
     private var emptyState: some View {
@@ -59,9 +73,213 @@ struct ClaudeActivityView: View {
                 Text(activity.hasLoaded ? "No Claude Code sessions yet" : "Looking for Claude sessions…")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.gray)
+                    .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+// MARK: - Plan limits card
+
+/// 5-hour and weekly plan limits (what's left, and when each window resets).
+struct ClaudeLimitsCard: View {
+    let usage: ClaudeUsage
+    let connected: Bool
+    let error: String?
+    let onConnect: () -> Void
+
+    var body: some View {
+        StatsCard {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Image(systemName: "gauge.with.dots.needle.67percent")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(StatsStyle.accent)
+                    Text("PLAN LIMITS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.9)
+                        .foregroundStyle(StatsStyle.accent)
+                    Spacer(minLength: 4)
+                    if let updated = usage.limitsUpdated, usage.fiveHour != nil || usage.week != nil {
+                        Text(ClaudeLimitsCard.ago(updated))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.gray)
+                            .help("Last reported by a Claude Code session")
+                    }
+                }
+
+                if usage.fiveHour != nil || usage.week != nil {
+                    TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                        VStack(alignment: .leading, spacing: 7) {
+                            ForEach([usage.fiveHour, usage.week].compactMap { $0 } + usage.otherWindows.prefix(1),
+                                    id: \.label) { w in
+                                LimitRow(window: w, now: ctx.date)
+                            }
+                        }
+                    }
+                    .padding(.top, 8)
+                    Spacer(minLength: 0)
+                } else if connected {
+                    Spacer(minLength: 4)
+                    Text("Waiting for Claude Code to report your limits. They show up after its next reply.")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                } else {
+                    Text("5-hour and weekly limits come from Claude Code's status line.")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 6)
+                    Spacer(minLength: 4)
+                    if let error {
+                        Text(error)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(StatsStyle.warning)
+                            .lineLimit(2)
+                            .padding(.bottom, 4)
+                    }
+                    Button(action: onConnect) {
+                        Text("Connect")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(StatsStyle.accent))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Adds a status line to ~/.claude/settings.json that saves Claude Code's limit numbers for notchmac")
+                }
+            }
+        }
+    }
+
+    static func ago(_ date: Date) -> String {
+        let m = max(0, Int(Date().timeIntervalSince(date)) / 60)
+        if m < 1 { return "just now" }
+        if m < 60 { return "\(m)m ago" }
+        if m < 24 * 60 { return "\(m / 60)h ago" }
+        return "\(m / 1440)d ago"
+    }
+}
+
+private struct LimitRow: View {
+    let window: ClaudeRateWindow
+    let now: Date
+
+    var body: some View {
+        let left = window.remainingPercent(at: now)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .lastTextBaseline, spacing: 4) {
+                Text(window.label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 2)
+                Text("\(Int(left.rounded()))%")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+                Text("left")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.gray)
+            }
+            GaugeBar(fraction: left / 100, color: color(left), height: 4)
+            if let resets = window.resetsAt, resets > now {
+                Text("resets \(Self.resetText(resets, now: now))")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.gray)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private func color(_ left: Double) -> Color {
+        left < 15 ? StatsStyle.critical : left < 40 ? StatsStyle.warning : StatsStyle.accent
+    }
+
+    static func resetText(_ date: Date, now: Date) -> String {
+        let secs = Int(date.timeIntervalSince(now))
+        let f = DateFormatter()
+        if secs < 24 * 3600 {
+            f.dateFormat = "HH:mm"
+            let h = secs / 3600, m = (secs % 3600) / 60
+            return "\(f.string(from: date)) · in \(h > 0 ? "\(h)h " : "")\(m)m"
+        }
+        f.dateFormat = "EEE HH:mm"
+        return f.string(from: date)
+    }
+}
+
+// MARK: - Token usage card
+
+/// Tokens used with the current model (and all models) in the last 5 hours and 7 days.
+struct ClaudeTokensCard: View {
+    let usage: ClaudeUsage
+
+    var body: some View {
+        StatsCard {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 5) {
+                    Image(systemName: "number")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(StatsStyle.accent)
+                    Text("TOKENS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.9)
+                        .foregroundStyle(StatsStyle.accent)
+                    Spacer(minLength: 4)
+                    Text("Claude Code")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .lineLimit(1)
+                }
+
+                Text(usage.currentModel.isEmpty ? "Current model" : usage.currentModel)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.top, 5)
+
+                if !usage.tokensScanned {
+                    Spacer(minLength: 4)
+                    Text("Counting…").font(.system(size: 10.5, weight: .medium)).foregroundStyle(.gray)
+                    Spacer(minLength: 0)
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        stat(usage.modelTokens5h, "last 5h")
+                        stat(usage.modelTokensWeek, "7 days")
+                    }
+                    .padding(.top, 6)
+                    Spacer(minLength: 4)
+                    Text("All models: \(Self.compact(usage.allTokens5h)) · \(Self.compact(usage.allTokensWeek))")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.gray)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+        }
+        .help("Input + output tokens of Claude Code replies on this Mac (cache reads not counted). Chats in the Claude app aren't stored locally.")
+    }
+
+    private func stat(_ value: Int, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(Self.compact(value))
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.white)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.gray)
+        }
+    }
+
+    static func compact(_ n: Int) -> String {
+        if n >= 1_000_000 { return String(format: n >= 10_000_000 ? "%.0fM" : "%.1fM", Double(n) / 1_000_000) }
+        if n >= 1_000 { return "\(Int((Double(n) / 1_000).rounded()))K" }
+        return "\(n)"
     }
 }
 

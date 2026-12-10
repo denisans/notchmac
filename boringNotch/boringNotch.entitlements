@@ -27,6 +27,12 @@
 		<string>com.spotify.client</string>
 		<string>com.apple.Music</string>
 	</array>
+	<key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+	<array>
+		<string>/.claude/notchmac/</string>
+		<string>/.claude/settings.json</string>
+		<string>/.claude/settings.json.notchmac-backup</string>
+	</array>
 	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
 	<array>
 		<string>/.claude/</string>
