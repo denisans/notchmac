@@ -27,7 +27,11 @@ struct MusicPlayerView: View {
 struct AlbumArtView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var vm: BoringViewModel
+    @ObservedObject private var albumInfo = AlbumInfoStore.shared
     let albumArtNamespace: Namespace.ID
+    @State private var hovering = false
+    @State private var flipped = false
+    @State private var hoverTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -62,11 +66,41 @@ struct AlbumArtView: View {
             } label: {
                 ZStack(alignment:.bottomTrailing) {
                     albumArtImage
+                        .overlay { AlbumHoverShine(active: hovering) }
+                        .opacity(flipped ? 0 : 1)
+                    AlbumDetailsCard(info: albumInfo.info, album: musicManager.album,
+                                     artist: musicManager.artistName, art: musicManager.albumArt,
+                                     isLoading: albumInfo.isLoading)
+                        .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
+                        .opacity(flipped ? 1 : 0)
                     appIconOverlay
+                        .opacity(flipped ? 0 : 1)
                 }
+                .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
             }
             .buttonStyle(PlainButtonStyle())
-            .scaleEffect(musicManager.isPlaying ? 1 : 0.85)
+            .scaleEffect((musicManager.isPlaying ? 1 : 0.85) * (hovering ? 1.06 : 1))
+            .shadow(color: hovering ? Color(nsColor: musicManager.avgColor).opacity(0.55) : .clear,
+                    radius: hovering ? 14 : 0)
+            .animation(.spring(response: 0.35, dampingFraction: 0.7), value: hovering)
+            .animation(.spring(response: 0.5, dampingFraction: 0.8), value: flipped)
+            .onHover { inside in
+                hovering = inside
+                hoverTask?.cancel()
+                if inside {
+                    AlbumInfoStore.shared.load(title: musicManager.songTitle, artist: musicManager.artistName,
+                                               album: musicManager.album)
+                    // Flip to the details only after a short, deliberate hover.
+                    hoverTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(450))
+                        guard !Task.isCancelled else { return }
+                        flipped = true
+                    }
+                } else {
+                    flipped = false
+                }
+            }
+            .help(flipped ? "Click to open \(musicManager.album.isEmpty ? "the player" : musicManager.album)" : "")
             
             albumArtDarkOverlay
         }
@@ -624,5 +658,195 @@ struct ClosedNotchLyrics: View {
         .frame(width: width, height: 16)
         .clipped()
         .padding(.bottom, 7)
+    }
+}
+
+
+// MARK: - Album details (notchmac)
+
+struct AlbumInfo: Equatable {
+    var album: String
+    var year: String?
+    var genre: String?
+    var trackNumber: Int?
+    var trackCount: Int?
+    var copyright: String?
+}
+
+/// Looks up album details for the playing track via the public iTunes Search API, cached per track.
+@MainActor
+final class AlbumInfoStore: ObservableObject {
+    static let shared = AlbumInfoStore()
+    @Published private(set) var info: AlbumInfo?
+    @Published private(set) var isLoading = false
+    private var key = ""
+    private var cache: [String: AlbumInfo] = [:]
+    private var task: Task<Void, Never>?
+
+    func load(title: String, artist: String, album: String) {
+        let k = "\(title)|\(artist)|\(album)"
+        guard k != key || (info == nil && !isLoading) else { return }
+        key = k
+        if let hit = cache[k] { info = hit; isLoading = false; return }
+        info = nil
+        guard !title.isEmpty else { return }
+        isLoading = true
+        task?.cancel()
+        task = Task { [weak self] in
+            let result = await Self.fetch(title: title, artist: artist, album: album)
+            guard let self, !Task.isCancelled, self.key == k else { return }
+            if let result { self.cache[k] = result }
+            self.info = result
+            self.isLoading = false
+        }
+    }
+
+    private static func norm(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func json(_ url: URL) async -> [[String: Any]] {
+        guard let (data, resp) = try? await URLSession.shared.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return obj["results"] as? [[String: Any]] ?? []
+    }
+
+    private static func fetch(title: String, artist: String, album: String) async -> AlbumInfo? {
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [
+            .init(name: "term", value: "\(title) \(artist)"),
+            .init(name: "entity", value: "song"),
+            .init(name: "limit", value: "10"),
+        ]
+        guard let url = comps.url else { return nil }
+        let results = await json(url)
+        guard !results.isEmpty else {
+            return album.isEmpty ? nil : AlbumInfo(album: album)
+        }
+        let wantAlbum = norm(album)
+        let wantArtist = norm(artist)
+        func str(_ r: [String: Any], _ k: String) -> String { (r[k] as? String) ?? "" }
+        let pick = results.first { !wantAlbum.isEmpty && norm(str($0, "collectionName")) == wantAlbum }
+            ?? results.first { norm(str($0, "artistName")).contains(wantArtist) && !str($0, "collectionName").hasSuffix("- Single") }
+            ?? results.first!
+
+        var info = AlbumInfo(
+            album: album.isEmpty ? str(pick, "collectionName") : album,
+            year: String(str(pick, "releaseDate").prefix(4)).nilIfEmpty,
+            genre: str(pick, "primaryGenreName").nilIfEmpty,
+            trackNumber: pick["trackNumber"] as? Int,
+            trackCount: pick["trackCount"] as? Int
+        )
+        if let id = pick["collectionId"] as? Int,
+           let lookup = URL(string: "https://itunes.apple.com/lookup?id=\(id)"),
+           let col = await json(lookup).first {
+            info.copyright = (col["copyright"] as? String)?.nilIfEmpty
+            if let g = col["primaryGenreName"] as? String, !g.isEmpty { info.genre = g }
+            if let c = col["trackCount"] as? Int { info.trackCount = c }
+        }
+        return info
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// A soft light sweep across the cover while hovered.
+struct AlbumHoverShine: View {
+    let active: Bool
+    @State private var phase: CGFloat = -1
+
+    var body: some View {
+        GeometryReader { geo in
+            LinearGradient(colors: [.clear, .white.opacity(0.35), .clear],
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(width: geo.size.width * 0.5)
+                .rotationEffect(.degrees(20))
+                .offset(x: phase * geo.size.width * 1.4)
+                .opacity(active ? 1 : 0)
+        }
+        .clipped()
+        .allowsHitTesting(false)
+        .onChange(of: active) { _, on in
+            guard on else { phase = -1; return }
+            phase = -1
+            withAnimation(.easeInOut(duration: 0.6)) { phase = 1 }
+        }
+    }
+}
+
+/// The back of the cover: album details over a blurred copy of the artwork.
+struct AlbumDetailsCard: View {
+    let info: AlbumInfo?
+    let album: String
+    let artist: String
+    let art: NSImage
+    let isLoading: Bool
+
+    private var cornerRadius: CGFloat {
+        Defaults[.cornerRadiusScaling] ? MusicPlayerImageSizes.cornerRadiusInset.opened
+            : MusicPlayerImageSizes.cornerRadiusInset.closed
+    }
+
+    var body: some View {
+        ZStack {
+            Image(nsImage: art)
+                .resizable()
+                .aspectRatio(1, contentMode: .fill)
+                .blur(radius: 14)
+                .overlay(Color.black.opacity(0.55))
+            VStack(alignment: .leading, spacing: 2) {
+                (Text(Image(systemName: "opticaldisc"))
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(.white.opacity(0.6))
+                 + Text(" " + (info?.album ?? (album.isEmpty ? "Unknown album" : album)))
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(artist)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+                if isLoading && info == nil {
+                    ProgressView().controlSize(.mini).padding(.top, 2)
+                } else if let info {
+                    let bits = [info.year, info.genre].compactMap { $0 }
+                    if !bits.isEmpty {
+                        Text(bits.joined(separator: " · "))
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    if let n = info.trackNumber, let c = info.trackCount {
+                        Text("Track \(n) of \(c)")
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                    } else if let c = info.trackCount {
+                        Text("\(c) tracks")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    Spacer(minLength: 0)
+                    if let copy = info.copyright {
+                        Text(copy)
+                            .font(.system(size: 6.5))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
     }
 }
