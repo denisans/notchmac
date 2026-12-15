@@ -567,9 +567,15 @@ final class ClaudeUsageManager: ObservableObject {
     @Published private(set) var usage = ClaudeUsage()
     @Published private(set) var isConnected = false
     @Published private(set) var connectError: String?
+    /// True while Claude Code's `/usage` is being asked for fresh numbers.
+    @Published private(set) var isFetching = false
+    @Published private(set) var fetchError: String?
 
     private var timer: Timer?
     private var refreshing = false
+    private var lastLiveFetch: Date?
+    /// While the Claude tab is open, ask for fresh numbers this often.
+    private let liveInterval: TimeInterval = 5 * 60
 
     /// The real ~/.claude (in a sandboxed build the home directory APIs return the app container).
     nonisolated static var claudeDir: URL { URL(fileURLWithPath: ClaudeActivityManager.realHome).appendingPathComponent(".claude") }
@@ -582,8 +588,12 @@ final class ClaudeUsageManager: ObservableObject {
     func start() {
         guard timer == nil else { return }
         refresh()
+        fetchLiveIfStale()
         let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in
+                self?.refresh()
+                self?.fetchLiveIfStale()
+            }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -594,6 +604,103 @@ final class ClaudeUsageManager: ObservableObject {
         timer = nil
     }
 
+    private func fetchLiveIfStale() {
+        let newest = usage.limitsUpdated ?? .distantPast
+        let last = max(newest, lastLiveFetch ?? .distantPast)
+        if Date().timeIntervalSince(last) > liveInterval { fetchLive() }
+    }
+
+    /// Asks Claude Code for the current numbers: `claude -p /usage` is a local command
+    /// (no model call, no tokens) that fetches the plan usage and caches it in ~/.claude.json.
+    func fetchLive() {
+        guard !isFetching else { return }
+        guard let binary = Self.claudeBinary() else {
+            fetchError = "Claude Code CLI not found"
+            return
+        }
+        isFetching = true
+        fetchError = nil
+        lastLiveFetch = Date()
+        Task.detached(priority: .utility) {
+            let ok = Self.runUsage(binary)
+            await MainActor.run {
+                self.isFetching = false
+                if !ok { self.fetchError = "Couldn't reach Claude Code" }
+                self.refresh()
+            }
+        }
+    }
+
+    nonisolated private static func runUsage(_ binary: URL) -> Bool {
+        let p = Process()
+        p.executableURL = binary
+        p.arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence"]
+        try? FileManager.default.createDirectory(at: bridgeDir, withIntermediateDirectories: true)
+        p.currentDirectoryURL = bridgeDir
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = ClaudeActivityManager.realHome
+        p.environment = env
+        do { try p.run() } catch { return false }
+        let deadline = Date().addingTimeInterval(45)
+        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        if p.isRunning { p.terminate(); return false }
+        return p.terminationStatus == 0
+    }
+
+    /// The Claude Code CLI: the native installer's, Homebrew's or npm's, else the newest one
+    /// bundled with the VS Code / Cursor extension.
+    nonisolated static func claudeBinary() -> URL? {
+        let fm = FileManager.default
+        let home = ClaudeActivityManager.realHome
+        for path in ["\(home)/.local/bin/claude", "\(home)/.claude/local/claude",
+                     "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+        where fm.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        var best: (Date, URL)?
+        for base in ["\(home)/.vscode/extensions", "\(home)/.cursor/extensions"] {
+            for name in (try? fm.contentsOfDirectory(atPath: base)) ?? [] where name.hasPrefix("anthropic.claude-code-") {
+                let path = "\(base)/\(name)/resources/native-binary/claude"
+                guard fm.isExecutableFile(atPath: path) else { continue }
+                let date = (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date ?? .distantPast
+                if date > best?.0 ?? .distantPast { best = (date, URL(fileURLWithPath: path)) }
+            }
+        }
+        return best?.1
+    }
+
+    /// What `/usage` last fetched, from ~/.claude.json (`cachedUsageUtilization`).
+    nonisolated private static func cachedUsage() -> (fiveHour: ClaudeRateWindow?, week: ClaudeRateWindow?) {
+        let url = URL(fileURLWithPath: ClaudeActivityManager.realHome).appendingPathComponent(".claude.json")
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cache = obj["cachedUsageUtilization"] as? [String: Any],
+              let fetched = (cache["fetchedAtMs"] as? NSNumber)?.doubleValue,
+              let util = cache["utilization"] as? [String: Any] else { return (nil, nil) }
+        let asOf = Date(timeIntervalSince1970: fetched / 1000)
+        func window(_ key: String, _ label: String) -> ClaudeRateWindow? {
+            guard let w = util[key] as? [String: Any],
+                  let used = (w["utilization"] as? NSNumber)?.doubleValue else { return nil }
+            var resets: Date?
+            if let s = w["resets_at"] as? String {
+                // "2026-12-01T10:30:00.018832+00:00": drop the fraction, the formatter takes 3 digits at most.
+                let plain = s.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+                resets = ISO8601DateFormatter().date(from: plain)
+            }
+            return ClaudeRateWindow(label: label, usedPercent: used, resetsAt: resets, asOf: asOf, source: "Claude Code")
+        }
+        return (window("five_hour", "5-hour"), window("seven_day", "Week"))
+    }
+
+    nonisolated private static func newer(_ a: ClaudeRateWindow?, _ b: ClaudeRateWindow?) -> ClaudeRateWindow? {
+        guard let a else { return b }
+        guard let b else { return a }
+        return (b.asOf ?? .distantPast) > (a.asOf ?? .distantPast) ? b : a
+    }
+
     func refresh() {
         guard !refreshing else { return }
         refreshing = true
@@ -602,12 +709,12 @@ final class ClaudeUsageManager: ObservableObject {
             var next = Self.readLimits()
             // The Claude app keeps its own latest 5-hour reading; prefer it when it's newer
             // (the status line only knows what Claude Code saw at its last reply).
-            if let app = ClaudeChatReader.appFiveHour(),
-               next.fiveHour == nil
-                || (app.asOf ?? .distantPast) > (next.fiveHour?.asOf ?? .distantPast) {
-                next.fiveHour = app
-            }
-            next.limitsUpdated = ([next.fiveHour, next.week].compactMap { $0?.asOf }).max() ?? next.limitsUpdated
+            // Each window takes the newest of: the status line, `/usage`'s cache, the Claude app.
+            let cached = Self.cachedUsage()
+            next.fiveHour = Self.newer(Self.newer(next.fiveHour, cached.fiveHour), ClaudeChatReader.appFiveHour())
+            next.week = Self.newer(next.week, cached.week)
+            // The header shows the oldest of the numbers shown, so it never looks fresher than it is.
+            next.limitsUpdated = ([next.fiveHour, next.week].compactMap { $0?.asOf }).min() ?? next.limitsUpdated
             let tokens = Self.scanTokens()
             next.currentModel = tokens.currentModel
             next.modelTokens5h = tokens.model5h

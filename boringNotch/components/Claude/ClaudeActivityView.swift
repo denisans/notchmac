@@ -20,9 +20,13 @@ struct ClaudeActivityView: View {
             let sessions = Array(activity.sessions.prefix(8))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: StatsStyle.cardSpacing) {
-                    ClaudeLimitsCard(usage: usage.usage, connected: usage.isConnected, error: usage.connectError) {
+                    ClaudeLimitsCard(usage: usage.usage, connected: usage.isConnected, error: usage.connectError,
+                                     fetching: usage.isFetching, fetchError: usage.fetchError) {
                         usage.connect()
                     }
+                    .modifier(OpensOnClick(help: "Click to get the latest numbers", icon: "arrow.clockwise") {
+                        usage.fetchLive()
+                    })
                     .frame(width: cardWidth)
                     ClaudeTokensCard(usage: usage.usage)
                         .frame(width: cardWidth)
@@ -50,7 +54,11 @@ struct ClaudeActivityView: View {
                         emptyState.frame(width: cardWidth)
                     }
                 }
-                .frame(height: geo.size.height)
+                // Cards keep the row's height (their content never pushes them taller),
+                // with room for the hover zoom so their edges aren't cut.
+                .frame(height: max(0, geo.size.height - 6), alignment: .top)
+                .padding(.vertical, 3)
+                .padding(.horizontal, 2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,6 +95,8 @@ struct ClaudeLimitsCard: View {
     let usage: ClaudeUsage
     let connected: Bool
     let error: String?
+    var fetching = false
+    var fetchError: String? = nil
     let onConnect: () -> Void
 
     var body: some View {
@@ -101,24 +111,39 @@ struct ClaudeLimitsCard: View {
                         .tracking(0.9)
                         .foregroundStyle(StatsStyle.accent)
                     Spacer(minLength: 4)
-                    if let updated = usage.limitsUpdated, usage.fiveHour != nil || usage.week != nil {
+                    if fetching {
+                        HStack(spacing: 3) {
+                            SpinningArrow()
+                            Text("updating")
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(StatsStyle.accent)
+                    } else if let fetchError {
+                        Text(fetchError)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(StatsStyle.warning)
+                            .lineLimit(1)
+                    } else if let updated = usage.limitsUpdated, usage.fiveHour != nil || usage.week != nil {
+                        let stale = Date().timeIntervalSince(updated) > 15 * 60
                         Text(ClaudeLimitsCard.ago(updated))
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.gray)
-                            .help("When these numbers were last measured")
+                            .foregroundStyle(stale ? StatsStyle.warning : .gray)
+                            .help("When these numbers were measured. Click the card to update.")
                     }
                 }
 
                 if usage.fiveHour != nil || usage.week != nil {
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        VStack(alignment: .leading, spacing: 7) {
-                            ForEach([usage.fiveHour, usage.week].compactMap { $0 } + usage.otherWindows.prefix(1),
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach([usage.fiveHour, usage.week].compactMap { $0 },
                                     id: \.label) { w in
                                 LimitRow(window: w, now: ctx.date, fixedTime: fixedTime)
                             }
                         }
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 7)
+                    .opacity(fetching ? 0.55 : 1)
+                    .animation(.easeOut(duration: 0.2), value: fetching)
                     Spacer(minLength: 0)
                 } else if connected {
                     Spacer(minLength: 4)
@@ -255,14 +280,6 @@ struct LimitRow: View {
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(level == .critical ? .white.opacity(0.75) : .gray)
                     .monospacedDigit()
-            }
-            // Older numbers say so: Claude Code only learns its limits when it replies,
-            // so use in the Claude app since then isn't counted yet.
-            if let asOf = window.asOf, now.timeIntervalSince(asOf) > 15 * 60 {
-                Text("as of \(ClaudeLimitsCard.ago(asOf)) · \(window.source)")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(StatsStyle.warning.opacity(0.85))
-                    .help("Claude Code reports limits only when it replies. Use a Claude Code session to update this.")
             }
         }
     }
@@ -421,9 +438,22 @@ struct NeedsYouPulse: View {
 // MARK: - Click to open
 
 /// Makes a card a button: hover lights it up a little, click runs the action.
+/// A small arrow that keeps turning (the limits card while it fetches).
+private struct SpinningArrow: View {
+    @State private var on = false
+    var body: some View {
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: 9, weight: .bold))
+            .rotationEffect(.degrees(on ? 360 : 0))
+            .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: on)
+            .onAppear { on = true }
+    }
+}
+
 private struct OpensOnClick: ViewModifier {
     var enabled = true
     let help: String
+    var icon = "arrow.up.right"
     let action: () -> Void
     @State private var hovering = false
 
@@ -438,7 +468,7 @@ private struct OpensOnClick: ViewModifier {
             }
             .overlay(alignment: .bottomTrailing) {
                 if enabled && hovering {
-                    Image(systemName: "arrow.up.right")
+                    Image(systemName: icon)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white.opacity(0.7))
                         .padding(7)
