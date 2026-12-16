@@ -26,9 +26,10 @@ struct ContentView: View {
     @ObservedObject var pomodoro = PomodoroManager.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
-    /// The pointer is where the lyric strip hangs below the menu bar: hide the strip so
-    /// what's under it (toolbars, tabs, breadcrumbs) can be seen and clicked.
-    @State private var lyricsTucked = false
+    /// The pointer is on a part of the closed notch that sticks out past the hardware notch
+    /// (the album art / mascot ears, or the lyric strip below the menu bar). The notch then shrinks
+    /// back to the hardware notch so menu bar icons and toolbars under it can be seen and clicked.
+    @State private var tucked = false
     private let pointerTick = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
@@ -66,7 +67,7 @@ struct ContentView: View {
 
     /// Lyrics strip under the closed notch: on, music playing, and lines we can follow in time.
     private var showClosedLyrics: Bool {
-        wantsClosedLyrics && !lyricsTucked
+        wantsClosedLyrics && !tucked
     }
 
     private var wantsClosedLyrics: Bool {
@@ -74,28 +75,45 @@ struct ContentView: View {
             && !(coordinator.expandingView.show && coordinator.expandingView.type == .music)
     }
 
-    /// Tucks the strip away while the pointer is in the space it takes below the menu bar
-    /// (with a margin, so it doesn't flicker at the edge), and brings it back once it leaves.
-    private func updateLyricsTuck() {
-        guard wantsClosedLyrics, vm.notchState == .closed,
+    /// Tucks the notch's extra parts away while the pointer is over them (with a margin once
+    /// tucked, so it doesn't flicker at the edge), and brings them back once it leaves.
+    private func updateTuck() {
+        guard vm.notchState == .closed, !vm.hideOnClosed,
               let screen = vm.screenUUID.flatMap({ NSScreen.screen(withUUID: $0) }) ?? NSScreen.main
         else {
-            if lyricsTucked { lyricsTucked = false }
+            if tucked { tucked = false }
+            return
+        }
+        let full = chinWidth(allowTuck: false)
+        let core = vm.closedNotchSize.width
+        guard full > core + 1 || wantsClosedLyrics else {
+            if tucked { tucked = false }
             return
         }
         let p = NSEvent.mouseLocation
-        let top = screen.frame.maxY - vm.effectiveClosedNotchHeight
-        let margin: CGFloat = lyricsTucked ? 40 : 14
-        let area = NSRect(x: screen.frame.midX - computedChinWidth / 2 - margin,
-                          y: top - 23 - margin,
-                          width: computedChinWidth + 2 * margin,
-                          height: 23 + margin)
-        let inside = area.contains(p)
-        if inside != lyricsTucked { lyricsTucked = inside }
+        let m: CGFloat = tucked ? 24 : 4
+        let barTop = screen.frame.maxY
+        let barBottom = barTop - vm.effectiveClosedNotchHeight
+        let mid = screen.frame.midX
+        // Ears: beside the hardware notch, in the menu bar row.
+        let row = NSRect(x: mid - full / 2 - m, y: barBottom - 2, width: full + 2 * m, height: barTop - barBottom + 2)
+        let hardware = NSRect(x: mid - core / 2 + 6, y: barBottom - 2, width: max(0, core - 12), height: barTop - barBottom + 2)
+        var inside = row.contains(p) && !hardware.contains(p)
+        // Lyric strip: below the menu bar.
+        if wantsClosedLyrics {
+            let strip = NSRect(x: mid - full / 2 - m, y: barBottom - 23 - m, width: full + 2 * m, height: 23 + m)
+            inside = inside || strip.contains(p)
+        }
+        if inside != tucked {
+            withAnimation(.smooth(duration: 0.25)) { tucked = inside }
+        }
     }
 
-    private var computedChinWidth: CGFloat {
+    private var computedChinWidth: CGFloat { chinWidth(allowTuck: true) }
+
+    private func chinWidth(allowTuck: Bool) -> CGFloat {
         var chinWidth: CGFloat = vm.closedNotchSize.width
+        let earsAllowed = !(allowTuck && tucked)
 
         if coordinator.expandingView.type == .battery && coordinator.expandingView.show
             && vm.notchState == .closed && Defaults[.showPowerStatusNotifications]
@@ -105,12 +123,12 @@ struct ContentView: View {
             && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle)
             && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed
         {
-            chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20)
+            if earsAllowed { chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20) }
         } else if !coordinator.expandingView.show && vm.notchState == .closed
             && (!musicManager.isPlaying && musicManager.isPlayerIdle)
             && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed
         {
-            chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20)
+            if earsAllowed { chinWidth += (2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20) }
         }
 
         return chinWidth
@@ -125,6 +143,8 @@ struct ContentView: View {
         }()
         
         ZStack(alignment: .top) {
+            Color.clear.frame(width: 0, height: 0)
+                .onReceive(pointerTick) { _ in updateTuck() }
             VStack(spacing: 0) {
                 let mainLayout = NotchLayout()
                     .frame(alignment: .top)
@@ -337,7 +357,7 @@ struct ContentView: View {
                       } else if coordinator.sneakPeek.show && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && vm.notchState == .closed {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
                               .transition(.opacity)
-                      } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
+                      } else if !tucked && (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed {
                           VStack(spacing: 0) {
                               MusicLiveActivity()
                                   .frame(alignment: .center)
@@ -347,8 +367,7 @@ struct ContentView: View {
                               }
                           }
                           .animation(.smooth(duration: 0.3), value: showClosedLyrics)
-                          .onReceive(pointerTick) { _ in updateLyricsTuck() }
-                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed  {
+                      } else if !tucked && !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed  {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
                            BoringHeader()
