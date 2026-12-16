@@ -26,6 +26,10 @@ struct ContentView: View {
     @ObservedObject var pomodoro = PomodoroManager.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
+    /// The pointer is where the lyric strip hangs below the menu bar: hide the strip so
+    /// what's under it (toolbars, tabs, breadcrumbs) can be seen and clicked.
+    @State private var lyricsTucked = false
+    private let pointerTick = Timer.publish(every: 0.12, on: .main, in: .common).autoconnect()
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
     @State private var gestureProgress: CGFloat = .zero
@@ -62,8 +66,32 @@ struct ContentView: View {
 
     /// Lyrics strip under the closed notch: on, music playing, and lines we can follow in time.
     private var showClosedLyrics: Bool {
+        wantsClosedLyrics && !lyricsTucked
+    }
+
+    private var wantsClosedLyrics: Bool {
         showLyrics && musicManager.isPlaying && musicManager.hasSyncedLyrics
             && !(coordinator.expandingView.show && coordinator.expandingView.type == .music)
+    }
+
+    /// Tucks the strip away while the pointer is in the space it takes below the menu bar
+    /// (with a margin, so it doesn't flicker at the edge), and brings it back once it leaves.
+    private func updateLyricsTuck() {
+        guard wantsClosedLyrics, vm.notchState == .closed,
+              let screen = vm.screenUUID.flatMap({ NSScreen.screen(withUUID: $0) }) ?? NSScreen.main
+        else {
+            if lyricsTucked { lyricsTucked = false }
+            return
+        }
+        let p = NSEvent.mouseLocation
+        let top = screen.frame.maxY - vm.effectiveClosedNotchHeight
+        let margin: CGFloat = lyricsTucked ? 40 : 14
+        let area = NSRect(x: screen.frame.midX - computedChinWidth / 2 - margin,
+                          y: top - 23 - margin,
+                          width: computedChinWidth + 2 * margin,
+                          height: 23 + margin)
+        let inside = area.contains(p)
+        if inside != lyricsTucked { lyricsTucked = inside }
     }
 
     private var computedChinWidth: CGFloat {
@@ -319,6 +347,7 @@ struct ContentView: View {
                               }
                           }
                           .animation(.smooth(duration: 0.3), value: showClosedLyrics)
+                          .onReceive(pointerTick) { _ in updateLyricsTuck() }
                       } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && (Defaults[.showNotHumanFace] || Defaults[.showMascot] || pomodoro.isActive) && !vm.hideOnClosed  {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
