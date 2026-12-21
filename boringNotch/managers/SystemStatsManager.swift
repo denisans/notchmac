@@ -166,7 +166,7 @@ final class SystemStatsManager: ObservableObject {
             let temps = TemperatureSensors.read()
             chipTemperature = temps.chip
             batteryTemperature = temps.battery
-            thermal = Self.thermalLabel(os: Self.readThermal(), chip: temps.chip)
+            thermal = Self.thermalLabel(os: Self.readThermal(), chip: temps.chip, battery: temps.battery)
         }
     }
 
@@ -385,14 +385,17 @@ final class SystemStatsManager: ObservableObject {
 
     /// How hot the Mac is: by the chip's temperature, raised to what macOS itself reports
     /// when it is throttling (its thermal state).
-    private static func thermalLabel(os: ThermalLabel, chip: Double?) -> ThermalLabel {
+    private static func thermalLabel(os: ThermalLabel, chip: Double?, battery: Double?) -> ThermalLabel {
         let order: [ThermalLabel] = [.cool, .warm, .hot, .critical]
         var byTemp = ThermalLabel.cool
         if let chip {
             byTemp = chip >= 95 ? .critical : chip >= 80 ? .hot : chip >= 60 ? .warm : .cool
         }
-        let a = order.firstIndex(of: os) ?? 0, b = order.firstIndex(of: byTemp) ?? 0
-        return order[max(a, b)]
+        // A battery pack above 40 °C is already warm, above 45 °C hot.
+        var byPack = ThermalLabel.cool
+        if let battery { byPack = battery >= 45 ? .hot : battery >= 40 ? .warm : .cool }
+        let rank = [os, byTemp, byPack].map { order.firstIndex(of: $0) ?? 0 }.max() ?? 0
+        return order[rank]
     }
 
     private static func readThermal() -> ThermalLabel {

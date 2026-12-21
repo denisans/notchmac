@@ -61,11 +61,32 @@ a bell one minute before a meeting.
 
 <img src="docs/notchmac/tab-stats.png" width="700" alt="Stats tab" />
 
-- **Battery**: percent, charging power, charger wattage, max capacity, cycle count, thermal state
+- **Battery**: percent, charging power, charger wattage, max capacity, cycle count, and how warm
+  the Mac is (chip and battery temperature, see below)
 - **CPU / GPU**: load with a 60-second graph, chip name, GPU core count
 - **RAM / Disk**: memory in use and free disk space
 - **Net**: live download / upload and a **speed test** using Apple's built-in `networkQuality`
   (Apple's servers, about 20 s, only when you click it)
+
+#### Temperature
+
+The Battery card says whether your Mac is running cool or hot: the chip's temperature and a label
+in the corner, and on battery the chip and battery-pack temperatures in the rows below.
+
+<img src="docs/notchmac/temp-states.png" width="700" alt="Battery card when cool, warm, hot and critical" />
+
+| State | When | What it does |
+|---|---|---|
+| **Cool** | chip under 60 °C | Blue snowflake thermometer, calm card. |
+| **Warm** | 60 to 79 °C (battery pack 40 °C+) | Amber. Heat drifts up slowly from the bottom and the temperatures breathe. |
+| **Hot** | 80 to 94 °C (battery pack 45 °C+) | Orange. The thermometer shakes, the card edge glows and heat rises faster. |
+| **Critical** | 95 °C+ | Red. Glows like a heartbeat and the heat rushes up. |
+
+<img src="docs/notchmac/temp-hot.gif" width="260" alt="The Battery card while hot: heat rising and the edge glowing" />
+
+The label also goes up when macOS itself reports thermal pressure (it is throttling), whatever the
+numbers say. Temperatures are read from the Mac's own sensors with no admin rights; if a Mac
+doesn't expose them, the card falls back to macOS's thermal state alone.
 
 ### Claude
 
@@ -157,6 +178,6 @@ Or open `boringNotch.xcodeproj` and run the `boringNotch` scheme. The app is cal
 Built on [Boring Notch](https://github.com/TheBoredTeam/boring.notch) by TheBoredTeam, licensed
 under the [GNU GPL v3](LICENSE); notchmac is under the same license. Not affiliated with or endorsed by
 Anthropic; "Claude" and "Claude Code" are Anthropic trademarks, and the critter is fan art of the
-Claude Code mascot. Screenshots use sample data for the Claude and Clip tabs.
+Claude Code mascot. Screenshots use sample data for the Stats, Claude and Clip tabs.
 
 There's also a Windows version: [notchwin](https://github.com/denisans/notchwin).

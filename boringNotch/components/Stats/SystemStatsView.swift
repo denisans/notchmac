@@ -299,6 +299,10 @@ struct CardHeader: View {
     var iconMood: StatMood = .normal
     /// Animates the trailing icon + text (thermal warnings).
     var trailingMood: StatMood = .normal
+    /// Overrides the trailing colour (the thermometer is blue when cool, amber, orange, red).
+    var trailingColor: Color?
+    /// Shakes the trailing icon; by default only when the mood isn't normal.
+    var trailingWiggle: Bool?
 
     var body: some View {
         HStack(spacing: 5) {
@@ -318,7 +322,7 @@ struct CardHeader: View {
                     if let trailingIcon {
                         Image(systemName: trailingIcon)
                             .font(.system(size: 9, weight: .semibold))
-                            .rotationEffect(.degrees(trailingMood == .normal ? 0 : 8 * sin(t * 2 * .pi / 0.5)))
+                            .rotationEffect(.degrees((trailingWiggle ?? (trailingMood != .normal)) ? 8 * sin(t * 2 * .pi / 0.6) : 0))
                     }
                     if !trailing.isEmpty {
                         Text(trailing)
@@ -326,7 +330,7 @@ struct CardHeader: View {
                             .minimumScaleFactor(0.8)
                     }
                 }
-                .foregroundStyle(trailingMood == .normal ? Color.gray : trailingMood.color)
+                .foregroundStyle(trailingColor ?? (trailingMood == .normal ? Color.gray : trailingMood.color))
                 .opacity(trailingMood == .critical ? 0.5 + 0.5 * StatsAnimation.breath(t, period: 0.9) : 1)
             }
         }
@@ -389,9 +393,11 @@ private struct BatteryStatsCard: View {
                     title: "BATTERY",
                     trailing: stats.chipTemperature.map { "\(Int($0.rounded()))° \(stats.thermal.rawValue)" }
                         ?? stats.thermal.rawValue,
-                    trailingIcon: "thermometer.medium",
+                    trailingIcon: stats.thermal.icon,
                     iconMood: battery.isCharging ? .charging : mood,
-                    trailingMood: thermalMood
+                    trailingMood: stats.thermal.mood,
+                    trailingColor: stats.thermal.color,
+                    trailingWiggle: stats.thermal == .hot || stats.thermal == .critical
                 )
 
                 HStack(alignment: .lastTextBaseline, spacing: 6) {
@@ -425,9 +431,11 @@ private struct BatteryStatsCard: View {
                             && (stats.chipTemperature != nil || stats.batteryTemperature != nil) {
                             // On battery there's no charger to show: show how warm the Mac is instead.
                             DetailItem(label: "Chip", value: tempText(stats.chipTemperature),
-                                       color: tempColor(stats.chipTemperature, warm: 60, hot: 80))
+                                       color: tempColor(stats.chipTemperature, warm: 60, hot: 80, critical: 95),
+                                       mood: tempMood(stats.chipTemperature, warm: 60, hot: 80, critical: 95))
                             DetailItem(label: "Battery temp", value: tempText(stats.batteryTemperature),
-                                       color: tempColor(stats.batteryTemperature, warm: 35, hot: 40))
+                                       color: tempColor(stats.batteryTemperature, warm: 35, hot: 40, critical: 48),
+                                       mood: tempMood(stats.batteryTemperature, warm: 35, hot: 40, critical: 48))
                         } else {
                             DetailItem(label: "Charging at", value: wattsText(battery.chargingWatts))
                             DetailItem(label: "Charger", value: battery.chargerWatts.map { "\($0) W" } ?? "–")
@@ -441,25 +449,24 @@ private struct BatteryStatsCard: View {
             }
         }
         .moodEdge(mood)
+        .overlay { HeatHaze(level: stats.thermal) }
     }
 
-    private var thermalMood: StatMood {
-        switch stats.thermal {
-        case .critical: return .critical
-        case .hot: return .warning
-        default: return .normal
-        }
+    private func tempMood(_ c: Double?, warm: Double, hot: Double, critical: Double) -> StatMood {
+        guard let c else { return .normal }
+        return c >= critical ? .critical : c >= warm ? .warning : .normal
     }
 
     private func tempText(_ c: Double?) -> String {
         c.map { "\(Int($0.rounded()))°C" } ?? "–"
     }
 
-    /// Blue when cool, white when normal, amber when warm, red when hot.
-    private func tempColor(_ c: Double?, warm: Double, hot: Double) -> Color {
+    /// Blue when cool, white when normal, then amber, orange and red (same as the thermometer).
+    private func tempColor(_ c: Double?, warm: Double, hot: Double, critical: Double) -> Color {
         guard let c else { return .white }
-        if c >= hot { return StatsStyle.critical }
-        if c >= warm { return StatsStyle.warning }
+        if c >= critical { return ThermalLabel.critical.color }
+        if c >= hot { return ThermalLabel.hot.color }
+        if c >= warm { return ThermalLabel.warm.color }
         if c < warm - 20 { return Color(red: 0.55, green: 0.78, blue: 1) }
         return .white
     }
@@ -474,16 +481,22 @@ private struct DetailItem: View {
     let label: String
     let value: String
     var color: Color = .white
+    /// Breathes while warm, beats like a heart when critical (temperatures).
+    var mood: StatMood = .normal
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label)
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.gray)
-            Text(value)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(color)
-                .monospacedDigit()
+            StatClock(mood: mood) { t in
+                Text(value)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(color)
+                    .monospacedDigit()
+                    .opacity(mood == .warning ? 0.65 + 0.35 * StatsAnimation.breath(t, period: 1.2) : 1)
+                    .scaleEffect(mood == .critical ? 1 + 0.1 * StatsAnimation.heartbeat(t) : 1, anchor: .leading)
+            }
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -573,6 +586,89 @@ private struct BarStatCard: View {
 
 /// How a stat should move: still when normal, breathing amber when getting close to a limit,
 /// a red heartbeat when it's at the limit, flowing light while charging, a green glow near full.
+// MARK: - Heat (notchmac)
+
+extension ThermalLabel {
+    /// Thermometer colour: blue when cool, then amber, orange and red.
+    var color: Color {
+        switch self {
+        case .cool: return Color(red: 0.55, green: 0.78, blue: 1)
+        case .warm: return StatsStyle.warning
+        case .hot: return Color(red: 1, green: 0.58, blue: 0.25)
+        case .critical: return StatsStyle.critical
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .cool: return "thermometer.snowflake"
+        case .warm: return "thermometer.medium"
+        case .hot, .critical: return "thermometer.high"
+        }
+    }
+
+    /// Which animation clock the thermometer needs.
+    var mood: StatMood {
+        switch self {
+        case .cool: return .normal
+        case .warm, .hot: return .warning
+        case .critical: return .critical
+        }
+    }
+}
+
+/// Heat rising off the battery card while the Mac runs warm: faint wavy wisps climb from the
+/// bottom (slow and amber when warm, quicker and orange when hot, fast and red when critical),
+/// and from hot up the card's edge glows in time.
+struct HeatHaze: View {
+    let level: ThermalLabel
+
+    var body: some View {
+        if level != .cool {
+            StatClock(mood: level.mood) { t in
+                ZStack {
+                    // Heat coming up from underneath, breathing.
+                    let base = level == .warm ? 0.07 : level == .hot ? 0.13 : 0.2
+                    let swell = level == .critical ? StatsAnimation.heartbeat(t) : StatsAnimation.breath(t, period: 2.4)
+                    LinearGradient(colors: [level.color.opacity(base * (0.7 + 0.6 * swell)), .clear],
+                                   startPoint: .bottom, endPoint: UnitPoint(x: 0.5, y: 0.35))
+                    Canvas { ctx, size in
+                        let count = level == .warm ? 4 : level == .hot ? 6 : 8
+                        let cycle = level == .warm ? 4.8 : level == .hot ? 2.4 : 1.2   // seconds per rise
+                        let peak = level == .warm ? 0.14 : level == .hot ? 0.24 : 0.34
+                        for i in 0..<count {
+                            let phase = (t / cycle + Double(i) * 0.618).truncatingRemainder(dividingBy: 1)
+                            let x0 = size.width * (Double(i) + 0.5) / Double(count)
+                            let yBottom = size.height - phase * size.height * 0.75
+                            var path = Path()
+                            let length = 40.0
+                            for s in 0...12 {
+                                let y = yBottom - length * Double(s) / 12
+                                let x = x0 + 3.5 * sin(y * 0.1 + t * 2.5 + Double(i))
+                                if s == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+                            }
+                            // Strongest at the foot of each wisp, fading out as it rises.
+                            let a = min(1, peak * 2.2 * sin(phase * .pi))
+                            let fade = Gradient(colors: [level.color.opacity(0), level.color.opacity(a)])
+                            ctx.stroke(path, with: .linearGradient(fade, startPoint: CGPoint(x: x0, y: yBottom - length),
+                                                                   endPoint: CGPoint(x: x0, y: yBottom)),
+                                       style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        }
+                    }
+                    if level == .hot || level == .critical {
+                        let glow = level == .critical ? StatsAnimation.heartbeat(t) : StatsAnimation.breath(t, period: 2.4)
+                        RoundedRectangle(cornerRadius: StatsStyle.cardRadius, style: .continuous)
+                            .strokeBorder(level.color.opacity(0.18 + 0.5 * glow), lineWidth: 1.5)
+                            .shadow(color: level.color.opacity(0.4 * glow), radius: 8)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: StatsStyle.cardRadius, style: .continuous))
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 enum StatMood: Equatable {
     case normal, warning, critical, charging, almostFull, full
 

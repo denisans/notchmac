@@ -62,11 +62,32 @@ maskot membunyikan lonceng satu menit sebelum meeting.
 
 <img src="docs/notchmac/tab-stats.png" width="700" alt="Tab Stats" />
 
-- **Baterai**: persentase, daya mengecas, watt charger, kapasitas maksimal, jumlah siklus, suhu
+- **Baterai**: persentase, daya mengecas, watt charger, kapasitas maksimal, jumlah siklus, dan
+  seberapa panas Mac (suhu chip dan baterai, lihat di bawah)
 - **CPU / GPU**: beban dengan grafik 60 detik, nama chip, jumlah core GPU
 - **RAM / Disk**: memori terpakai dan sisa ruang disk
 - **Net**: kecepatan unduh/unggah saat ini dan **speed test** memakai `networkQuality` bawaan
   Apple (server Apple, sekitar 20 detik, hanya saat diklik)
+
+#### Suhu
+
+Kartu Baterai memberi tahu Mac-mu sedang dingin atau panas: suhu chip dan labelnya di pojok, dan
+saat memakai baterai, suhu chip dan baterai di baris bawahnya.
+
+<img src="docs/notchmac/temp-states.png" width="700" alt="Kartu Baterai saat dingin, hangat, panas, dan kritis" />
+
+| Status | Kapan | Yang terjadi |
+|---|---|---|
+| **Cool** (dingin) | chip di bawah 60 °C | Termometer salju biru, kartu tenang. |
+| **Warm** (hangat) | 60 sampai 79 °C (baterai 40 °C+) | Kuning. Panas naik pelan dari bawah dan angka suhunya berdenyut. |
+| **Hot** (panas) | 80 sampai 94 °C (baterai 45 °C+) | Oranye. Termometer bergetar, tepi kartu menyala, dan panas naik lebih cepat. |
+| **Critical** (kritis) | 95 °C ke atas | Merah. Menyala seperti detak jantung dan panas naik cepat. |
+
+<img src="docs/notchmac/temp-hot.gif" width="260" alt="Kartu Baterai saat panas: panas naik dan tepinya menyala" />
+
+Labelnya juga naik kalau macOS sendiri melaporkan tekanan panas (sedang menurunkan kecepatan),
+apa pun angkanya. Suhu dibaca dari sensor bawaan Mac tanpa hak admin; kalau suatu Mac tidak
+menyediakannya, kartu memakai status panas macOS saja.
 
 ### Claude
 
@@ -158,6 +179,6 @@ Atau buka `boringNotch.xcodeproj` dan jalankan scheme `boringNotch`. Nama app-ny
 Dibangun di atas [Boring Notch](https://github.com/TheBoredTeam/boring.notch) oleh TheBoredTeam,
 berlisensi [GNU GPL v3](LICENSE); notchmac memakai lisensi yang sama. Tidak berafiliasi dengan atau
 didukung oleh Anthropic; "Claude" dan "Claude Code" adalah merek dagang Anthropic, dan maskotnya
-adalah fan art dari maskot Claude Code. Screenshot tab Claude dan Clip memakai data contoh.
+adalah fan art dari maskot Claude Code. Screenshot tab Stats, Claude, dan Clip memakai data contoh.
 
 Ada juga versi Windows: [notchwin](https://github.com/denisans/notchwin).
