@@ -387,7 +387,8 @@ private struct BatteryStatsCard: View {
                 CardHeader(
                     icon: battery.isCharging ? "bolt.fill" : mood == .critical || mood == .warning ? "battery.25percent" : "battery.100percent",
                     title: "BATTERY",
-                    trailing: stats.thermal.rawValue,
+                    trailing: stats.chipTemperature.map { "\(Int($0.rounded()))° \(stats.thermal.rawValue)" }
+                        ?? stats.thermal.rawValue,
                     trailingIcon: "thermometer.medium",
                     iconMood: battery.isCharging ? .charging : mood,
                     trailingMood: thermalMood
@@ -420,8 +421,17 @@ private struct BatteryStatsCard: View {
 
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
                     GridRow {
-                        DetailItem(label: "Charging at", value: wattsText(battery.chargingWatts))
-                        DetailItem(label: "Charger", value: battery.chargerWatts.map { "\($0) W" } ?? "–")
+                        if battery.chargerWatts == nil && battery.chargingWatts == nil
+                            && (stats.chipTemperature != nil || stats.batteryTemperature != nil) {
+                            // On battery there's no charger to show: show how warm the Mac is instead.
+                            DetailItem(label: "Chip", value: tempText(stats.chipTemperature),
+                                       color: tempColor(stats.chipTemperature, warm: 60, hot: 80))
+                            DetailItem(label: "Battery temp", value: tempText(stats.batteryTemperature),
+                                       color: tempColor(stats.batteryTemperature, warm: 35, hot: 40))
+                        } else {
+                            DetailItem(label: "Charging at", value: wattsText(battery.chargingWatts))
+                            DetailItem(label: "Charger", value: battery.chargerWatts.map { "\($0) W" } ?? "–")
+                        }
                     }
                     GridRow {
                         DetailItem(label: "Max capacity", value: battery.maxCapacityPercent.map { "\($0)%" } ?? "–")
@@ -441,6 +451,19 @@ private struct BatteryStatsCard: View {
         }
     }
 
+    private func tempText(_ c: Double?) -> String {
+        c.map { "\(Int($0.rounded()))°C" } ?? "–"
+    }
+
+    /// Blue when cool, white when normal, amber when warm, red when hot.
+    private func tempColor(_ c: Double?, warm: Double, hot: Double) -> Color {
+        guard let c else { return .white }
+        if c >= hot { return StatsStyle.critical }
+        if c >= warm { return StatsStyle.warning }
+        if c < warm - 20 { return Color(red: 0.55, green: 0.78, blue: 1) }
+        return .white
+    }
+
     private func wattsText(_ watts: Double?) -> String {
         guard let watts else { return "–" }
         return "\(Int(watts.rounded())) W"
@@ -450,6 +473,7 @@ private struct BatteryStatsCard: View {
 private struct DetailItem: View {
     let label: String
     let value: String
+    var color: Color = .white
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -458,7 +482,7 @@ private struct DetailItem: View {
                 .foregroundStyle(.gray)
             Text(value)
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(color)
                 .monospacedDigit()
         }
         .lineLimit(1)

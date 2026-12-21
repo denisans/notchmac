@@ -72,6 +72,10 @@ final class SystemStatsManager: ObservableObject {
     // Battery + thermal
     @Published private(set) var battery = BatteryDetails()
     @Published private(set) var thermal: ThermalLabel = .cool
+    /// Average of the chip's die sensors, °C (nil if the Mac doesn't expose them).
+    @Published private(set) var chipTemperature: Double?
+    /// Battery pack temperature, °C.
+    @Published private(set) var batteryTemperature: Double?
 
     // Network (bytes per second, Wi-Fi / Ethernet / cellular interfaces)
     @Published private(set) var downloadRate: Double = 0
@@ -159,7 +163,10 @@ final class SystemStatsManager: ObservableObject {
         if includeSlowStats || tick % 5 == 0 {
             storage = Self.readStorage()
             battery = Self.readBattery()
-            thermal = Self.readThermal()
+            let temps = TemperatureSensors.read()
+            chipTemperature = temps.chip
+            batteryTemperature = temps.battery
+            thermal = Self.thermalLabel(os: Self.readThermal(), chip: temps.chip)
         }
     }
 
@@ -376,6 +383,18 @@ final class SystemStatsManager: ObservableObject {
 
     // MARK: Thermal / hardware
 
+    /// How hot the Mac is: by the chip's temperature, raised to what macOS itself reports
+    /// when it is throttling (its thermal state).
+    private static func thermalLabel(os: ThermalLabel, chip: Double?) -> ThermalLabel {
+        let order: [ThermalLabel] = [.cool, .warm, .hot, .critical]
+        var byTemp = ThermalLabel.cool
+        if let chip {
+            byTemp = chip >= 95 ? .critical : chip >= 80 ? .hot : chip >= 60 ? .warm : .cool
+        }
+        let a = order.firstIndex(of: os) ?? 0, b = order.firstIndex(of: byTemp) ?? 0
+        return order[max(a, b)]
+    }
+
     private static func readThermal() -> ThermalLabel {
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: return .cool
@@ -498,5 +517,61 @@ final class SpeedTestRunner: ObservableObject {
         if mbps >= 1000 { return String(format: "%.1f Gbps", mbps / 1000) }
         if mbps >= 10 { return "\(Int(mbps.rounded())) Mbps" }
         return String(format: "%.1f Mbps", mbps)
+    }
+}
+
+
+// MARK: - Temperature sensors (notchmac)
+
+/// Reads the Mac's temperature sensors through the HID event system (what Apple Silicon
+/// exposes without admin rights). The functions are looked up at run time; if any is missing,
+/// there's just no temperature.
+enum TemperatureSensors {
+    private typealias Create = @convention(c) (CFAllocator?) -> Unmanaged<AnyObject>?
+    private typealias SetMatching = @convention(c) (AnyObject, CFDictionary) -> Int32
+    private typealias CopyServices = @convention(c) (AnyObject) -> Unmanaged<CFArray>?
+    private typealias CopyProperty = @convention(c) (AnyObject, CFString) -> Unmanaged<AnyObject>?
+    private typealias CopyEvent = @convention(c) (AnyObject, Int64, Int32, Int64) -> Unmanaged<AnyObject>?
+    private typealias GetFloat = @convention(c) (AnyObject, Int32) -> Double
+
+    private struct API {
+        let create: Create, setMatching: SetMatching, copyServices: CopyServices
+        let copyProperty: CopyProperty, copyEvent: CopyEvent, getFloat: GetFloat
+    }
+
+    private static let api: API? = {
+        guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW) else { return nil }
+        func sym<T>(_ name: String, _ type: T.Type) -> T? {
+            guard let p = dlsym(h, name) else { return nil }
+            return unsafeBitCast(p, to: type)
+        }
+        guard let a = sym("IOHIDEventSystemClientCreate", Create.self),
+              let b = sym("IOHIDEventSystemClientSetMatching", SetMatching.self),
+              let c = sym("IOHIDEventSystemClientCopyServices", CopyServices.self),
+              let d = sym("IOHIDServiceClientCopyProperty", CopyProperty.self),
+              let e = sym("IOHIDServiceClientCopyEvent", CopyEvent.self),
+              let f = sym("IOHIDEventGetFloatValue", GetFloat.self) else { return nil }
+        return API(create: a, setMatching: b, copyServices: c, copyProperty: d, copyEvent: e, getFloat: f)
+    }()
+
+    private static let temperatureEvent: Int64 = 15
+
+    static func read() -> (chip: Double?, battery: Double?) {
+        guard let api, let client = api.create(kCFAllocatorDefault)?.takeRetainedValue() else { return (nil, nil) }
+        // Apple vendor page, temperature sensor usage.
+        _ = api.setMatching(client, ["PrimaryUsagePage": 0xff00, "PrimaryUsage": 5] as CFDictionary)
+        guard let services = api.copyServices(client)?.takeRetainedValue() as? [AnyObject] else { return (nil, nil) }
+        var die: [Double] = [], pack: [Double] = []
+        for service in services {
+            guard let name = api.copyProperty(service, "Product" as CFString)?.takeRetainedValue() as? String,
+                  let event = api.copyEvent(service, temperatureEvent, 0, 0)?.takeRetainedValue() else { continue }
+            let value = api.getFloat(event, Int32(temperatureEvent << 16))
+            guard value > 0, value < 150 else { continue }
+            let lower = name.lowercased()
+            if lower.contains("tdie") { die.append(value) }
+            else if lower.contains("battery") { pack.append(value) }
+        }
+        func avg(_ v: [Double]) -> Double? { v.isEmpty ? nil : v.reduce(0, +) / Double(v.count) }
+        return (avg(die), avg(pack))
     }
 }
